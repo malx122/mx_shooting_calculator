@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ballistics-core.workspace = true
 ballistics-store.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui_plot = "0.38"
 serde = { version = "1", features = ["derive"] }
@@ -47,7 +47,7 @@ ureq = "3"
 minisign-verify = "0.3"
 self-replace = "1"
 # The window icon, drawn from the SVG (egui_extras uses the same version).
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.50", default-features = false }
 
 # Linux desktops: windows on X11 and on Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]
