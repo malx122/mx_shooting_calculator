@@ -47,7 +47,7 @@ ureq = "3"
 minisign-verify = "0.3"
 self-replace = "1"
 # The window icon, drawn from the SVG (egui_extras uses the same version).
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.51", default-features = false }
 
 # Linux desktops: windows on X11 and on Wayland.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -92,7 +92,7 @@ indexed_db_futures = "0.6.4"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 # WebGL as well as WebGPU, for browsers without WebGPU.
-wgpu = { version = "30", default-features = false, features = ["webgl", "webgpu", "wgsl"] }
+wgpu = { version = "31", default-features = false, features = ["webgl", "webgpu", "wgsl"] }
 
 [dev-dependencies]
 serde_json = "1"
