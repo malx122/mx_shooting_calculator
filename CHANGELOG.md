@@ -6,6 +6,139 @@ any release may still change things noticeably.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-28
+
+### Changed
+
+- **A calmer app that asks nothing when it starts.** The questions "What
+  will you use it for?" and "Where do you hunt?" are gone, and so are the
+  notices that popped up after an update and after loading the demo data.
+  - The country for the hunting rules is guessed from the device's time
+    zone and language, on the device, and shown as a **Rules** button beside
+    the law check on Calculate: press it to change. **Use for** and
+    **Hunting rules** are still in Settings.
+  - A new version puts a dot on Settings and on **What's new** there.
+- **Calculate already answers the first time.** Until you add a gun, an
+  example rifle shows how the page works, with the ways to your own data
+  beside it: add your gun, import a backup, or sync from another device.
+  The example is never saved.
+- **The hold is the biggest thing on the page.** It stands in large digits
+  in a card of its own with the numbers that go with it (ethical max, hit
+  chance, dead-on hold, speed, energy and time). What explains it is folded
+  under **How it lands** and **Zero and stability**. A shotgun's answer
+  follows the same pattern, with its explanation under **How to read this**.
+  On a computer the view through the scope stands under the inputs, so the
+  range table gets the room. On a phone the card holds the hold and nothing
+  else, under the gun and the four tiles. Under it the view through the
+  scope, the range table, the trajectory and the limits are tabs, one
+  showing at a time.
+- **The same five places everywhere:** Calculate, Guns, Ammunition, Groups
+  and Targets, as tabs along the bottom on a phone, a rail of icons in a
+  small window and a sidebar on a wide one. Cards, the shot log and sessions
+  are in the sidebar too; on a phone they are under **•••** in the top bar,
+  with **Field mode** and **Log this shot**.
+- **Settings instead of the "•••" menu:** the look, units, language,
+  hunting rules, sync, the watch, backups and what's new on one page, the
+  same on a phone and a computer.
+- **A new look:** neutral graphite with orange as the one accent, in place
+  of the forest green. Until you choose a look the app follows the device,
+  dark or light. The logo in the app follows the look: graphite in Dark, on
+  paper in Sun, red in Night.
+- **Undo instead of "Really delete?":** deleting a rifle, shotgun, bullet,
+  shell, scope, target, logged shot, session, saved analysis, barrel,
+  round-log entry, stand, card design, pattern boards or a load's own data
+  takes it away at once and offers **Undo** for a few seconds, which puts it
+  back with what went with it. **Cleaned**, **Retire** and **Mark zero reset
+  now** work at once too, with Undo. Deletes made while an Undo is still on
+  offer are all put back by it, and a double click can't delete twice. The app still asks before discarding
+  unsaved changes, deleting the synced copy and starting over with an empty
+  database: those can't be put back.
+- **Easier to read on a computer:** slightly larger text and buttons, the
+  lists of guns, ammunition, targets, shots and sessions as rows with a line
+  about each, **Save** as the one filled button on a page, and a hint in the
+  middle where nothing is open yet.
+- **From a rifle to its pages:** a rifle's page has buttons to Calculate
+  and to its cards, with that rifle chosen.
+
+### Fixed
+
+- **Adding ammunition from the catalog on a phone:** the 3D cartridge and
+  its buttons filled the screen and left no room for the list. The
+  cartridge is now behind a **Cartridge** button beside the caliber (it
+  opens as a sheet), the buttons above have a row each, and the catalog is a
+  list with each bullet's or shell's weight, velocity and legal class under
+  its name instead of a table too wide for the screen. Lists on a phone
+  always show their scroll handle.
+
+- **The web version in Chrome's phone emulation** (the device toolbar in
+  DevTools): with a device whose pixel ratio differs from the screen's, the
+  app drew too big and took taps in the wrong place, so the bottom tabs
+  couldn't be pressed. The page now measures the ratio the canvas is really
+  sized by. Real phones were not affected.
+
+- **Scrolling by dragging in the phone layout** works from the first
+  swipe, sideways too (a range table with all its columns), and with a
+  mouse in a narrow window. The table's note stays put under it.
+- **No more console errors while scrolling by touch** in the web version
+  ("Unable to preventDefault inside passive event listener", one for every
+  move of a finger).
+- **Two warnings gone from the browser console when the web version
+  loads:** about an integrity hash on the preload of the app's file, which
+  browsers ignore there, and about a canvas being read back often.
+- **A known security flaw in a library the app reads files with**
+  (serde_json: RUSTSEC-2026-0649 and 0650) is fixed by its update.
+
+### Removed
+
+- **The 3D view of the shot** on Calculate. At true scale a bullet's path
+  looks like a straight line, so it told nothing the trajectory graph and
+  the view through the scope don't tell better. The **Trajectory** tab is
+  the graph. The 3D animals, cartridges and shells stay.
+
+### Added
+
+- **Night look:** dim red on black, for the stand at dusk. Everything turns
+  red, the pictures too. The look button in the sidebar and in the phone's
+  header steps through Sun, Dark and Night.
+- **Field mode** on Calculate (under **•••** on a phone, or F on a
+  computer): the hold in huge digits, the range on steppers, recent
+  ranges and a ruler to drag, the wind on steppers and a clock to tap. Tap
+  the rifle's name or swipe the hold for the next rifle. In the Night look
+  steppers replace the ruler and the clock. A wide window shows the range
+  card beside it.
+- **Search (Ctrl/⌘K)** on a computer: type a range ("300"), "wind 4 from
+  9", "angle -10", or a few letters of a gun, a bullet, a target, a page or
+  a setting, and press Enter.
+- **Compare**, a page of its own (in the sidebar, under **•••** on a phone,
+  or **Compare loads** on Calculate): loads side by side for the same shot.
+  A comparison has a name, a target and a range, and is kept on the device
+  (not in backups or sync). The weather, the wind and the shot's angle are
+  Calculate's. Click a load to shoot with it.
+  - **Rifle loads** (a rifle's bullets, and any load of another rifle):
+    - **Curves:** every load as a line on one graph, for drop, wind drift,
+      energy or velocity, with the vital zone or the least energy drawn in
+      and a dot where each load leaves it. Point at the graph to read every
+      load at that range.
+    - **Range by range:** what to dial for each load at every range of the
+      rifle's table, in clicks, mil, MOA or as a length. With two loads
+      their difference stands beside them, marked where it is 2 clicks or
+      more.
+    - **At the range:** each load's hold, clicks, velocity, energy and
+      time for the one shot, and how far it keeps the energy and velocity
+      the target needs.
+  - **Shotgun loads** (a gun's shells, and any other gun, barrel, choke or
+    shell; a choke can be tried before the gun is changed):
+    - **Patterns:** the same shot drawn on the animal for each load, with
+      the pellets on the hit area counted, this shot and on average.
+    - **Numbers:** pattern, spread, share inside 75 cm, pellets per dm²,
+      energy a pellet, velocity and whether it is allowed for the animal.
+- **The range table and the trajectory full screen on a phone:** turn the
+  phone on its side with one of them open. The table shows every column.
+  A phone on its side otherwise keeps the phone layout (it used to get the
+  computer's, squeezed).
+- **Your guns in the sidebar** on a wide window: a click calculates with
+  one. A very wide window shows what explains the hold open beside it.
+
 ## [0.12.2] - 2026-11-26
 
 ### Fixed
@@ -923,7 +1056,8 @@ The first public version.
 - **Platforms:** desktop (macOS, Windows, Linux) and the web (WebAssembly,
   data kept in the browser).
 
-[Unreleased]: https://github.com/malx122/mx_shooting_calculator/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/malx122/mx_shooting_calculator/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/malx122/mx_shooting_calculator/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/malx122/mx_shooting_calculator/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/malx122/mx_shooting_calculator/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/malx122/mx_shooting_calculator/compare/v0.11.1...v0.12.0

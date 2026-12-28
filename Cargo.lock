@@ -186,11 +186,11 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "ballistics-core"
-version = "0.12.2"
+version = "0.13.0"
 
 [[package]]
 name = "ballistics-shot"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "ballistics-core",
  "ballistics-store",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "ballistics-store"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "chacha20poly1305",
  "flate2",
@@ -1501,11 +1501,11 @@ dependencies = [
 
 [[package]]
 name = "groups-core"
-version = "0.12.2"
+version = "0.13.0"
 
 [[package]]
 name = "groups-vision"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "ballistics-store",
  "groups-core",
@@ -2192,7 +2192,7 @@ checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "mxsc"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "aes",
  "ballistics-core",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "mxsc-mcp"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "ballistics-core",
  "ballistics-shot",
@@ -3635,9 +3635,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
