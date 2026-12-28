@@ -1457,7 +1457,7 @@ impl Survey {
         let range = line * cells..(line + 1) * cells;
         let looked = self.looked[f][range.clone()].iter().filter(|&&l| l).count();
         let found = self.found[f][range].iter().filter(|&&l| l).count();
-        (looked >= 2).then(|| found as f64 / looked as f64)
+        (looked >= 2).then_some(found as f64 / looked as f64)
     }
 
     /// Whether most lines the model puts in the region were found: the

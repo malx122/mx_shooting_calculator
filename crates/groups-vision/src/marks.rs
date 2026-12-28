@@ -1292,7 +1292,7 @@ fn edge_on(picture: &impl Picture, dark: [f64; 2], light: [f64; 2]) -> Option<f6
         weight += w;
         sum += w * (k + 1) as f64;
     }
-    (weight > 0.0).then(|| sum / weight / steps as f64)
+    (weight > 0.0).then_some(sum / weight / steps as f64)
 }
 
 /// A line through points: a point on it and its unit direction, fitted by

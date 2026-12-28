@@ -243,7 +243,7 @@ fn ring_radius(
     let calibre = calibre_mm.filter(|calibre| *calibre > 0.0 && calibre.is_finite())?;
     let at = space.to_display(mark)?;
     let mm_per_unit = space.mm_per_unit(calibration, at)?;
-    (mm_per_unit > 0.0).then(|| 0.5 * calibre / mm_per_unit)
+    (mm_per_unit > 0.0).then_some(0.5 * calibre / mm_per_unit)
 }
 
 /// Where marks may be, in mark units: on the photo, or on the grid.
