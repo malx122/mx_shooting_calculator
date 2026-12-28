@@ -27,8 +27,9 @@ use crate::mobile;
 use crate::number_field::NumberField;
 use crate::theme;
 use crate::units::{self, Quantity, UnitPrefs};
-use crate::widgets::{confirm_button, fold_with, grid};
-use designs::{DesignEditor, LabelDesigns};
+use crate::widgets::{delete_button, fold_with, grid};
+use designs::DesignEditor;
+pub(crate) use designs::{LabelDesigns, RemovedDesign};
 use dope::{DopeOptions, DopeTable, Measure};
 use sheet::Sheet;
 use stand::{Landmark, NoShoot, Stand, StandOptions, View};
@@ -421,7 +422,7 @@ impl CardsPage {
     fn mx_save_button(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button(RichText::new(tr("Save PDF")).strong())
+                .add(crate::widgets::primary(ui, tr("Save PDF")))
                 .on_hover_text(tr("A PDF to print or keep on the phone"))
                 .clicked()
                 && let Some((options, sheet)) = &self.mx_preview
@@ -727,10 +728,7 @@ impl CardsPage {
         ui.horizontal_wrapped(|ui| {
             let ready = matches!(self.current(), Some(Ok(_)));
             if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(RichText::new(tr("Save PDF")).strong()),
-                )
+                .add_enabled(ready, crate::widgets::primary(ui, tr("Save PDF")))
                 .on_hover_text(tr("A PDF to print or keep on the phone"))
                 .clicked()
                 && let Some(Ok(preview)) = self.current()
@@ -1387,7 +1385,7 @@ impl CardsPage {
                 });
                 chosen = settings.stands.len() - 1;
             }
-            if settings.stands.len() > 1 && confirm_button(ui, "delete-stand", tr("Delete")) {
+            if settings.stands.len() > 1 && delete_button(ui, tr("Delete")) {
                 settings.stands.remove(chosen);
                 chosen = chosen.saturating_sub(1);
             }

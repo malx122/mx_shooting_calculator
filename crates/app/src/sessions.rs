@@ -15,7 +15,7 @@ use crate::number_field::NumberField;
 use crate::records::Change;
 use crate::units::{self, Quantity};
 use crate::weather::{Report, Weather};
-use crate::widgets::{confirm_button, grid, text};
+use crate::widgets::{delete_button, grid, text};
 
 const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
@@ -237,7 +237,11 @@ impl SessionsPage {
                     if self.editing.is_some() {
                         self.editor(ui, data, &mut actions);
                     } else {
-                        ui.weak(tr("Choose a session, or add a new one."));
+                        crate::widgets::empty_state(
+                            ui,
+                            tr("Choose a session"),
+                            tr("Choose a session, or add a new one."),
+                        );
                     }
                 });
         });
@@ -267,8 +271,7 @@ impl SessionsPage {
             let clicked = if phone {
                 mobile::list_row(ui, &line, &count, selected).clicked()
             } else {
-                ui.selectable_label(selected, format!("{line}\n{count}"))
-                    .clicked()
+                crate::widgets::list_item(ui, &line, &count, selected).clicked()
             };
             if clicked {
                 self.open(session, data);
@@ -402,7 +405,7 @@ impl SessionsPage {
             if ui
                 .add_enabled(
                     problem.is_none() && changed,
-                    egui::Button::new(RichText::new(tr("Save")).strong()),
+                    crate::widgets::primary(ui, tr("Save")),
                 )
                 .clicked()
             {
@@ -416,7 +419,7 @@ impl SessionsPage {
                         *session = stored.clone();
                         self.when = when_of(stored, data.country);
                     }
-                    if confirm_button(ui, "delete-session", tr("Delete")) {
+                    if delete_button(ui, tr("Delete")) {
                         actions.push(Action::Record(Box::new(Change::DeleteSession(
                             stored.id.clone(),
                         ))));

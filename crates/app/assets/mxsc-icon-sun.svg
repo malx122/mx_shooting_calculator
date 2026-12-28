@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- The MX Shooting Calculator logo as the app shows it in the Sun look:
+       the app icon's scope view on paper, in ink, with the orange
+       trajectory. The app icon itself (mxsc-icon.svg) keeps its forest
+       green. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DEDDD6"/>
+    </linearGradient>
+    <linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#C6CBCC"/>
+      <stop offset="0.62" stop-color="#E2E4E1"/>
+      <stop offset="1" stop-color="#F6F6F3"/>
+    </linearGradient>
+    <clipPath id="lens">
+      <circle cx="256" cy="256" r="176"/>
+    </clipPath>
+  </defs>
+
+  <rect x="4" y="4" width="504" height="504" rx="108" fill="url(#tile)" stroke="#7D8183" stroke-width="8"/>
+
+  <!-- Lens: evening sky and two ridges of forest -->
+  <g clip-path="url(#lens)">
+    <rect x="80" y="80" width="352" height="352" fill="url(#dusk)"/>
+    <path d="M80 330 L130 300 L170 316 L214 284 L262 306 L312 276 L360 300 L432 270 L432 432 L80 432 Z" fill="#8B9497"/>
+    <path d="M80 372 L124 350 L176 366 L232 338 L290 360 L346 334 L398 352 L432 340 L432 432 L80 432 Z" fill="#5C6467"/>
+  </g>
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#171A1B" stroke-width="22"/>
+  <circle cx="256" cy="256" r="188" fill="none" stroke="#7D8183" stroke-width="6" stroke-opacity="0.9"/>
+
+  <!-- German #4 reticle: three heavy posts and a fine crosshair -->
+  <g fill="#171A1B" clip-path="url(#lens)">
+    <rect x="80" y="246" width="118" height="20"/>
+    <rect x="314" y="246" width="118" height="20"/>
+    <rect x="246" y="314" width="20" height="118"/>
+    <rect x="198" y="254" width="116" height="4"/>
+    <rect x="254" y="80" width="4" height="234"/>
+  </g>
+
+  <!-- Trajectory into the aim point -->
+  <path d="M 104 372 Q 180 150 256 256" fill="none" stroke="#C8540F" stroke-width="15" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="19" fill="#C8540F" stroke="#171A1B" stroke-width="6"/>
+</svg>

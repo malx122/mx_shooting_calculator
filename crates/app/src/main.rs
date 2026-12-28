@@ -10,6 +10,7 @@ mod cards;
 mod cartridge3d;
 mod cartridge_drawing;
 mod changelog;
+mod compare;
 mod figure;
 mod files;
 mod flags;
@@ -38,7 +39,6 @@ mod startup;
 mod sync;
 mod targets;
 mod theme;
-mod trajectory3d;
 mod units;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;

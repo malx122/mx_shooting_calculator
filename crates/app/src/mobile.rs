@@ -16,8 +16,27 @@ const NARROW_WIDTH: f32 = 640.0;
 /// The smallest comfortable touch target, in points.
 pub const TOUCH: f32 = 44.0;
 
+/// A window lower than this (in points) and wider than it is high is a
+/// phone on its side: still a phone, not a small computer.
+const LANDSCAPE_HEIGHT: f32 = 500.0;
+
 pub fn is_narrow(context: &egui::Context) -> bool {
-    context.content_rect().width() < NARROW_WIDTH
+    is_narrow_size(context.content_rect().size())
+}
+
+/// Whether a window of this size (in points) gets the phone layout: a
+/// narrow one, or a phone turned on its side.
+pub fn is_narrow_size(size: egui::Vec2) -> bool {
+    size.x < NARROW_WIDTH || is_landscape_size(size)
+}
+
+/// A phone turned on its side: wide, and too low for a computer's layout.
+pub fn is_landscape(context: &egui::Context) -> bool {
+    is_landscape_size(context.content_rect().size())
+}
+
+fn is_landscape_size(size: egui::Vec2) -> bool {
+    size.y < LANDSCAPE_HEIGHT && size.x > size.y
 }
 
 /// Bigger text and controls on phones; the desktop sizes otherwise.
@@ -31,27 +50,29 @@ pub fn apply_style(context: &egui::Context) {
     context.data_mut(|data| data.insert_temp(id, narrow));
     context.all_styles_mut(|style| {
         use egui::{FontFamily, FontId, TextStyle};
-        let scale = if narrow { 1.3 } else { 1.0 };
+        // Sizes in points: small, body and buttons, headings, monospace.
+        let [small, body, heading, mono] = if narrow {
+            [11.7, 16.25, 23.4, 15.6]
+        } else {
+            [10.5, 13.5, 19.5, 13.0]
+        };
         style.text_styles = [
             (
                 TextStyle::Small,
-                FontId::new(9.0 * scale, FontFamily::Proportional),
+                FontId::new(small, FontFamily::Proportional),
             ),
-            (
-                TextStyle::Body,
-                FontId::new(12.5 * scale, FontFamily::Proportional),
-            ),
+            (TextStyle::Body, FontId::new(body, FontFamily::Proportional)),
             (
                 TextStyle::Button,
-                FontId::new(12.5 * scale, FontFamily::Proportional),
+                FontId::new(body, FontFamily::Proportional),
             ),
             (
                 TextStyle::Heading,
-                FontId::new(18.0 * scale, FontFamily::Proportional),
+                FontId::new(heading, FontFamily::Proportional),
             ),
             (
                 TextStyle::Monospace,
-                FontId::new(12.0 * scale, FontFamily::Monospace),
+                FontId::new(mono, FontFamily::Monospace),
             ),
         ]
         .into();
@@ -60,10 +81,15 @@ pub fn apply_style(context: &egui::Context) {
             style.spacing.button_padding = vec2(12.0, 8.0);
             style.spacing.interact_size = vec2(48.0, 36.0);
             style.spacing.combo_height = 400.0;
+            // No pointer rests on a list here to bring its scroll bar out:
+            // show the handle always, so a list that goes on says so.
+            style.spacing.scroll.dormant_handle_opacity = 0.5;
         } else {
-            style.spacing.item_spacing = vec2(8.0, 6.0);
-            style.spacing.button_padding = vec2(8.0, 4.0);
-            style.spacing.interact_size = vec2(40.0, 18.0);
+            style.spacing.item_spacing = vec2(8.0, 7.0);
+            style.spacing.button_padding = vec2(10.0, 5.0);
+            style.spacing.interact_size = vec2(40.0, 22.0);
+            style.spacing.scroll.dormant_handle_opacity =
+                egui::style::ScrollStyle::default().dormant_handle_opacity;
         }
     });
 }
@@ -255,4 +281,28 @@ pub fn sheet<R>(
         context.request_repaint();
     }
     Sheet { closed, inner }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_on_its_side_is_still_a_phone() {
+        let size = |width: f32, height: f32| vec2(width, height);
+        // Phones, upright and on their side.
+        assert!(is_narrow_size(size(390.0, 844.0)));
+        assert!(is_narrow_size(size(844.0, 390.0)));
+        assert!(is_landscape_size(size(844.0, 390.0)));
+        assert!(!is_landscape_size(size(390.0, 844.0)));
+        assert!(
+            is_narrow_size(size(932.0, 430.0)),
+            "a large phone on its side"
+        );
+        // Tablets and computers, however they are held.
+        assert!(!is_narrow_size(size(1024.0, 768.0)));
+        assert!(!is_narrow_size(size(768.0, 1024.0)));
+        assert!(!is_narrow_size(size(1280.0, 720.0)));
+        assert!(!is_narrow_size(size(1440.0, 900.0)));
+    }
 }

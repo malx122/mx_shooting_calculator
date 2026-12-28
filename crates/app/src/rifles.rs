@@ -6,7 +6,7 @@ use ballistics_store::{
 };
 use eframe::egui::{self, RichText};
 
-use crate::app::{Action, Data};
+use crate::app::{Action, Data, Page};
 use crate::i18n::{tr, trf};
 use crate::loads::LoadEditor;
 use crate::mobile;
@@ -15,7 +15,7 @@ use crate::shotguns::ShotgunEditor;
 use crate::sight_picture::reticle_preview;
 use crate::units::{self, Quantity, optional_quantity, quantity};
 use crate::widgets::{
-    ScopeChoice, caliber_name, caliber_picker, confirm_button, fold, grid, number, optional_number,
+    ScopeChoice, caliber_name, caliber_picker, delete_button, fold, grid, number, optional_number,
     reticle_name, scope_picker, scope_summary, text,
 };
 
@@ -158,6 +158,43 @@ impl RiflesPage {
         }
     }
 
+    /// Takes the scope Undo gave back to the rifle into an open draft,
+    /// keeping the draft's other edits.
+    pub fn scope_restored(&mut self, rifle: &Rifle) {
+        if let Editing::Rifle(editing) = &mut self.editing
+            && editing.id == rifle.id
+        {
+            editing.scope_id = rifle.scope_id.clone();
+            editing.reticle_id = rifle.reticle_id.clone();
+            editing.updated_at = rifle.updated_at;
+        }
+    }
+
+    /// The rifle being edited, as it stands in the editor.
+    #[cfg(test)]
+    pub fn draft(&self) -> Option<&Rifle> {
+        match &self.editing {
+            Editing::Rifle(editing) => Some(editing),
+            _ => None,
+        }
+    }
+
+    /// Puts an edited rifle in the editor, as if typed there.
+    #[cfg(test)]
+    pub fn set_draft(&mut self, rifle: Rifle) {
+        self.editing = Editing::Rifle(rifle);
+    }
+
+    /// Reads the open rifle again from what is stored, after something else
+    /// changed it.
+    pub fn reopen(&mut self, data: &Data) {
+        if let Editing::Rifle(editing) = &mut self.editing
+            && let Some(stored) = data.rifles.iter().find(|rifle| rifle.id == editing.id)
+        {
+            *editing = stored.clone();
+        }
+    }
+
     /// Keeps the editor on the record that was just saved.
     pub fn saved(&mut self, rifle: &Rifle) {
         if matches!(&self.editing, Editing::Rifle(editing) if editing.id == rifle.id) {
@@ -247,7 +284,11 @@ impl RiflesPage {
         }
         match &mut self.editing {
             Editing::Nothing => {
-                ui.weak(tr("Choose a rifle, shotgun or scope, or add a new one."));
+                crate::widgets::empty_state(
+                    ui,
+                    tr("Choose a gun"),
+                    tr("Choose a rifle, shotgun or scope, or add a new one."),
+                );
                 false
             }
             Editing::Shotgun => {
@@ -273,7 +314,10 @@ impl RiflesPage {
     fn phone_list(&mut self, ui: &mut egui::Ui, data: &Data, actions: &mut Vec<Action>) {
         ui.heading(tr("Guns"));
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("+ New rifle")).clicked() {
+            if ui
+                .add(crate::widgets::primary(ui, tr("+ New rifle")))
+                .clicked()
+            {
                 self.new_rifle();
             }
             if ui.button(tr("+ New shotgun")).clicked() {
@@ -352,7 +396,10 @@ impl RiflesPage {
     fn list(&mut self, ui: &mut egui::Ui, data: &Data, actions: &mut Vec<Action>) {
         ui.heading(tr("Guns"));
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("+ New rifle")).clicked() {
+            if ui
+                .add(crate::widgets::primary(ui, tr("+ New rifle")))
+                .clicked()
+            {
                 self.new_rifle();
             }
             if ui.button(tr("+ New shotgun")).clicked() {
@@ -371,10 +418,7 @@ impl RiflesPage {
                 }
             };
             let (name, detail) = gun.texts(data);
-            if ui
-                .selectable_label(selected, format!("{name}\n{detail}"))
-                .clicked()
-            {
+            if crate::widgets::list_item(ui, name, &detail, selected).clicked() {
                 self.open_gun(gun);
             }
         }
@@ -390,10 +434,7 @@ impl RiflesPage {
         for scope in &data.scopes {
             let selected =
                 matches!(&self.editing, Editing::Scope(editing) if editing.id == scope.id);
-            if ui
-                .selectable_label(selected, scope.display_name())
-                .clicked()
-            {
+            if crate::widgets::list_item(ui, &scope.display_name(), "", selected).clicked() {
                 self.editing = Editing::Scope(scope.clone());
             }
         }
@@ -419,6 +460,16 @@ fn rifle_editor(
     } else {
         tr("New rifle")
     });
+    if let Some(stored) = stored {
+        // The places that are about this rifle.
+        ui.horizontal_wrapped(|ui| {
+            for page in [Page::Calculate, Page::Cards] {
+                if ui.button(page.name()).clicked() {
+                    actions.push(Action::ShowGun(stored.id.clone(), page));
+                }
+            }
+        });
+    }
     ui.add_space(4.0);
     rifle_fields(ui, rifle, data, caliber_search, scope_search);
     ui.add_space(8.0);
@@ -430,7 +481,7 @@ fn rifle_editor(
         if ui
             .add_enabled(
                 problem.is_none() && changed,
-                egui::Button::new(RichText::new(tr("Save")).strong()),
+                crate::widgets::primary(ui, tr("Save")),
             )
             .clicked()
         {
@@ -440,7 +491,7 @@ fn rifle_editor(
             if changed && ui.button(tr("Undo changes")).clicked() {
                 *rifle = stored.clone();
             }
-            if confirm_button(ui, "delete-rifle", tr("Delete")) {
+            if delete_button(ui, tr("Delete")) {
                 actions.push(Action::DeleteRifle(stored.id.clone()));
             }
         } else if ui.button(tr("Cancel")).clicked() {
@@ -771,7 +822,14 @@ fn click_rows(ui: &mut egui::Ui, rifle: &mut Rifle, data: &Data) {
     ui.label(tr("Clicks"));
     match from_scope {
         Some(clicks) if !own && clicks == (rifle.click_unit, rifle.click_value) => {
-            ui.horizontal_wrapped(|ui| {
+            // One under the other on a phone: a row that wraps inside the
+            // grid's cell would slide under the next row.
+            let layout = if mobile::is_narrow(ui.ctx()) {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center)
+            };
+            ui.with_layout(layout, |ui| {
                 ui.label(trf!(
                     "{} {} a click, from the scope",
                     rifle.click_value,
@@ -1074,7 +1132,10 @@ fn scope_editor(
     let mut cancel = false;
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(problem.is_none() && changed, egui::Button::new(tr("Save")))
+            .add_enabled(
+                problem.is_none() && changed,
+                crate::widgets::primary(ui, tr("Save")),
+            )
             .clicked()
         {
             actions.push(Action::SaveScope(scope.clone()));
@@ -1083,7 +1144,7 @@ fn scope_editor(
             if changed && ui.button(tr("Undo changes")).clicked() {
                 *scope = stored.clone();
             }
-            if confirm_button(ui, "delete-scope", tr("Delete")) {
+            if delete_button(ui, tr("Delete")) {
                 actions.push(Action::DeleteScope(stored.id.clone()));
             }
         } else if ui.button(tr("Cancel")).clicked() {

@@ -4,16 +4,15 @@
 
 use ballistics_core::Solution;
 use ballistics_core::analysis::OptimalZero;
+use ballistics_shot::{from_radians, unit_label};
 use ballistics_store::{Bullet, ClickUnit, Reticle, Rifle, RifleLoad, Scope, Target};
 use eframe::egui::{
     self, Align2, FontId, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 
-use ballistics_shot::{from_radians, unit_label};
-
 use super::{
-    Aim, CalculatorPage, PressureSource, RAD_PER_MOA, ResultsView, SOLVE_RANGE_M, ViewRequests,
-    sight_impact, wind_description,
+    Aim, CalculatorPage, PhoneTab, PressureSource, RAD_PER_MOA, ResultsView, Shot, ViewRequests,
+    results_view, sight_impact, wind_description,
 };
 use crate::app::{Action, Data, Page};
 use crate::figure::Figure;
@@ -22,10 +21,8 @@ use crate::mobile::{self, TOUCH};
 use crate::number_field::NumberField;
 use crate::sight_picture::{SightPicture, magnification_slider, magnification_text};
 use crate::theme;
-use crate::trajectory3d;
 use crate::units::{self, Quantity};
 use crate::widgets::caliber_name;
-use crate::widgets::fold;
 
 /// Which phone view of the calculator is showing.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -54,6 +51,8 @@ pub(super) struct PhoneFrame<'a> {
     pub optics: Option<&'a (Scope, Reticle)>,
     pub aim: &'a Aim,
     pub country: Option<ballistics_store::Country>,
+    /// The rifle is the app's example, not the hunter's.
+    pub example: bool,
 }
 
 /// Preset wind speeds (m/s) and what they feel like.
@@ -100,11 +99,28 @@ impl CalculatorPage {
                 });
             }
             PhoneView::Results => {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.phone_results(ui, &frame, actions);
-                });
+                // On its side, with the table or the trajectory open: that
+                // has the screen, and scrolls by itself.
+                let full_screen = mobile::is_landscape(ui.ctx())
+                    && frame.rifle.is_some()
+                    && frame.bullet.is_some()
+                    && matches!(
+                        self.inputs.phone_tab,
+                        PhoneTab::Table | PhoneTab::Trajectory
+                    );
+                if full_screen {
+                    self.phone_results(ui, &frame, actions, true);
+                } else {
+                    self.full_screen = false;
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.phone_results(ui, &frame, actions, false);
+                    });
+                }
             }
         });
+        if self.phone_view != PhoneView::Results {
+            self.full_screen = false;
+        }
         self.picker_sheet(context, data, frame.rifle);
     }
 
@@ -155,8 +171,15 @@ impl CalculatorPage {
     }
 
     /// The results page.
-    fn phone_results(&mut self, ui: &mut Ui, frame: &PhoneFrame<'_>, actions: &mut Vec<Action>) {
+    fn phone_results(
+        &mut self,
+        ui: &mut Ui,
+        frame: &PhoneFrame<'_>,
+        actions: &mut Vec<Action>,
+        full_screen: bool,
+    ) {
         let u = units::prefs(ui.ctx());
+        let example = frame.example;
         // The setup: tapping it opens all the inputs.
         let title = frame.rifle.map_or_else(
             || tr("Choose a rifle").to_owned(),
@@ -175,11 +198,12 @@ impl CalculatorPage {
             u.format(Quantity::Temperature, self.inputs.temperature_c),
             u.format(Quantity::Pressure, pressure),
         );
-        if mobile::list_row(ui, &title, &detail, false).clicked() {
+        if !full_screen && mobile::list_row(ui, &title, &detail, false).clicked() {
             self.phone_view = PhoneView::Conditions;
         }
 
         let (Some(rifle), Some(bullet)) = (frame.rifle, frame.bullet) else {
+            self.note_hold(None, &mut ViewRequests::default());
             ui.add_space(8.0);
             match frame.rifle {
                 None => {
@@ -204,52 +228,67 @@ impl CalculatorPage {
             return;
         };
 
-        self.tiles(ui, frame.aim);
-
-        let table = self.table_for(rifle);
-        let scenario = self.scenario(rifle, bullet, frame.load);
-        self.refresh(
-            ui.ctx(),
-            scenario,
-            frame.aim.vital_diameter_cm,
-            table
-                .end_m
-                .max(SOLVE_RANGE_M)
-                .max(self.inputs.target_range_m + 10.0),
-        );
-        let hits = self.hits_for(frame.aim, frame.load);
-        let requests = {
-            let computed = &self.cache.as_ref().expect("refresh fills the cache").1;
-            match &computed.solution {
-                Ok(solution) => {
-                    let view = ResultsView {
-                        hits,
-                        row_chances: Vec::new(),
-                        inputs: &self.inputs,
-                        rifle,
-                        table,
-                        optics: frame.optics,
-                        aim: frame.aim,
-                        min_velocity: frame.aim.min_velocity_mps.unwrap_or_else(|| {
-                            ballistics_shot::min_velocity(bullet, self.inputs.min_velocity)
-                        }),
-                        assessment: frame
-                            .country
-                            .map(|country| ballistics_shot::assess(bullet, solution, country)),
-                        zeros: computed.zeros,
-                    };
-                    let (ethical, point_blank) = view.limits_of(solution);
-                    self.limits = (ethical, point_blank.map(|blank| blank.far_limit));
-                    view.show_phone(ui, solution, computed.optimal.as_ref())
-                }
-                Err(error) => {
-                    ui.heading(tr("No solution"));
-                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
-                    ViewRequests::default()
-                }
-            }
+        let shot = Shot {
+            rifle,
+            bullet,
+            load: frame.load,
+            optics: frame.optics,
+            aim: frame.aim,
+            country: frame.country,
         };
+        // Work the shot out, then lend it to the results while the tiles
+        // between them can still change the inputs.
+        let solved = self.solve(ui.ctx(), &shot);
+        let cache = self.cache.take();
+        let shown = self.inputs.clone();
+        let mut requests = ViewRequests::default();
+        let results = cache
+            .as_ref()
+            .map(|(_, computed)| results_view(&shown, &shot, solved, computed, example));
+        ui.add_space(4.0);
+        self.note_hold(
+            results.as_ref().and_then(|results| results.as_ref().ok()),
+            &mut requests,
+        );
+        self.full_screen = full_screen && matches!(results, Some(Ok(_)));
+        match &results {
+            Some(Ok((view, solution, _))) if full_screen => {
+                let (ethical, point_blank) = view.limits_of(solution);
+                self.limits = (ethical, point_blank.map(|blank| blank.far_limit));
+                view.show_full_screen(ui, solution, ethical, &mut requests);
+            }
+            Some(Ok((view, solution, optimal))) => {
+                let (ethical, point_blank) = view.limits_of(solution);
+                self.limits = (ethical, point_blank.map(|blank| blank.far_limit));
+                // The gun, what the shot is, then where to hold: nothing
+                // in the card that the tiles above it already say.
+                self.tiles(ui, frame.aim);
+                ui.add_space(4.0);
+                view.hold_card(ui, solution, ethical);
+                if example {
+                    ui.add_space(4.0);
+                    super::get_started(ui, actions);
+                }
+                ui.add_space(4.0);
+                view.show_phone(ui, solution, *optimal, &mut requests);
+            }
+            Some(Err(error)) => {
+                self.tiles(ui, frame.aim);
+                ui.heading(tr("No solution"));
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            None => self.tiles(ui, frame.aim),
+        }
+        drop(results);
+        self.cache = cache;
+        if std::mem::take(&mut requests.field) {
+            self.field = true;
+        }
         self.apply_requests(requests, rifle, ui.ctx(), actions);
+        if self.inputs != shown {
+            // The answer was drawn from the inputs as they were.
+            ui.ctx().request_repaint();
+        }
     }
 
     fn range_sheet(
@@ -592,12 +631,7 @@ impl CalculatorPage {
             });
         });
         if let Some(target) = chosen {
-            if target != self.inputs.target_id {
-                self.inputs.target_id = target;
-                // A new target brings its own zone and energy.
-                self.inputs.min_energy_override_j = None;
-                self.inputs.min_velocity_override_mps = None;
-            }
+            self.set_target(target);
             self.target_search.clear();
             self.picker = None;
         } else if shown.closed {
@@ -615,23 +649,9 @@ impl ResultsView<'_> {
         ui: &mut Ui,
         solution: &Solution,
         optimal: Option<&OptimalZero>,
-    ) -> ViewRequests {
-        let mut requests = ViewRequests::default();
+        requests: &mut ViewRequests,
+    ) {
         let (ethical, point_blank) = self.limits_of(solution);
-
-        ui.add_space(4.0);
-        match solution.at(self.inputs.target_range_m) {
-            Some(row) => self.hold_card(ui, &row, ethical),
-            None => {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    tr("The bullet does not reach this range."),
-                );
-            }
-        }
-        if let Some(row) = solution.at(self.inputs.target_range_m) {
-            self.log_button(ui, &row, &mut requests);
-        }
         if let Some(statuses) = self.statuses() {
             // One line; open it for the pills and the region.
             let mut job = egui::text::LayoutJob::default();
@@ -651,38 +671,32 @@ impl ResultsView<'_> {
             }
             egui::CollapsingHeader::new(job)
                 .id_salt("phone-status")
-                .show(ui, |ui| self.go_no_go(ui, &statuses, &mut requests));
+                .show(ui, |ui| self.go_no_go(ui, &statuses, requests));
+        } else {
+            self.rules(ui, requests);
         }
         self.warnings(ui, solution);
-        ui.add_space(4.0);
-        self.phone_scope(ui, solution, &mut requests);
         ui.add_space(6.0);
-
-        let limits_title = if self.aim.is_game() {
-            tr("Hunting limits")
-        } else {
-            tr("Limits")
-        };
-        let u = units::prefs(ui.ctx());
-        let summary = match (ethical, point_blank) {
-            (Some(limit), _) => trf!("{} max", u.format(Quantity::Distance, limit)),
-            (None, Some(blank)) => trf!(
-                "dead-on to {}",
-                u.format(Quantity::Distance, blank.far_limit)
-            ),
-            (None, None) => String::new(),
-        };
-        if let Some(height) = fold(ui, "phone-limits", limits_title, &summary, |ui| {
-            self.limits(ui, solution, optimal, ethical, point_blank)
-        })
-        .flatten()
-        {
-            requests.zero_height = Some(height);
+        // One of them at a time under the hold: the view through the scope,
+        // the range table, the trajectory, or the limits.
+        let mut tab = self.inputs.phone_tab;
+        if crate::widgets::segments(
+            ui,
+            &mut tab,
+            &[
+                (PhoneTab::Scope, tr("Scope")),
+                (PhoneTab::Table, tr("Table")),
+                (PhoneTab::Trajectory, tr("Trajectory")),
+                (PhoneTab::Limits, tr("Limits")),
+            ],
+        ) {
+            requests.phone_tab = Some(tab);
         }
-        egui::CollapsingHeader::new(RichText::new(tr("Range table")).strong())
-            .id_salt("phone-table")
-            .show(ui, |ui| {
-                self.table_heading_phone(ui, &mut requests);
+        ui.add_space(6.0);
+        match tab {
+            PhoneTab::Scope => self.phone_scope(ui, solution, requests),
+            PhoneTab::Table => {
+                self.table_heading_phone(ui, requests);
                 let all_id = ui.scope_id().with("all-columns");
                 let all = ui
                     .data(|data| data.get_temp::<bool>(all_id))
@@ -690,9 +704,14 @@ impl ResultsView<'_> {
                 let left_out = egui::ScrollArea::horizontal()
                     .id_salt("phone-table-scroll")
                     .show(ui, |ui| {
-                        self.table(ui, solution, ethical, (!all).then_some(PHONE_COLUMNS))
+                        let left_out =
+                            self.table(ui, solution, ethical, (!all).then_some(PHONE_COLUMNS));
+                        // Room for the scroll bar under the last row.
+                        ui.add_space(10.0);
+                        left_out
                     })
                     .inner;
+                Self::table_note(ui, ethical);
                 if left_out || all {
                     let label = if all {
                         tr("Fewer columns")
@@ -703,39 +722,98 @@ impl ResultsView<'_> {
                         ui.data_mut(|data| data.insert_temp(all_id, !all));
                     }
                 }
-            });
-        egui::CollapsingHeader::new(RichText::new(tr("Trajectory · 2D / 3D")).strong())
-            .id_salt("phone-trajectory")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let three_d = self.inputs.trajectory_3d;
-                    if ui.selectable_label(!three_d, "2D").clicked() {
-                        requests.trajectory_3d = Some(false);
-                    }
-                    if ui.selectable_label(three_d, "3D").clicked() {
-                        requests.trajectory_3d = Some(true);
-                    }
-                });
-                if self.inputs.trajectory_3d {
-                    let scene = trajectory3d::Scene {
-                        samples: &solution.samples,
-                        target_range: self.inputs.target_range_m,
-                        inclination_degrees: self.inputs.inclination_degrees,
-                        figure: self.aim.figure.as_ref(),
-                        wind_speed: self.inputs.wind_speed,
-                        wind_from_degrees: self.inputs.wind_clock * 30.0,
-                    };
-                    trajectory3d::show(ui, &scene, 320.0);
-                } else {
-                    self.plot(
-                        ui,
-                        solution,
-                        self.aim.vital_diameter_cm.map(|cm| cm / 200.0),
-                        ethical,
-                    );
+            }
+            PhoneTab::Trajectory => self.plot(
+                ui,
+                solution,
+                self.aim.vital_diameter_cm.map(|cm| cm / 200.0),
+                ethical,
+                super::PLOT_HEIGHT,
+            ),
+            PhoneTab::Limits => {
+                if let Some(height) = self.limits(ui, solution, optimal, ethical, point_blank) {
+                    requests.zero_height = Some(height);
+                }
+            }
+        }
+    }
+
+    /// The range table or the trajectory with the whole screen, for a phone
+    /// turned on its side: a slim row with the tabs and the hold, then the
+    /// table with every column, or the graph as high as there is room.
+    /// Another tab, or turning the phone back, leaves it.
+    fn show_full_screen(
+        &self,
+        ui: &mut Ui,
+        solution: &Solution,
+        ethical: Option<f64>,
+        requests: &mut ViewRequests,
+    ) {
+        let palette = theme::palette(ui.ctx());
+        let mut tab = self.inputs.phone_tab;
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.set_max_width(420.0_f32.min(ui.available_width() * 0.6));
+                if crate::widgets::segments(
+                    ui,
+                    &mut tab,
+                    &[
+                        (PhoneTab::Scope, tr("Scope")),
+                        (PhoneTab::Table, tr("Table")),
+                        (PhoneTab::Trajectory, tr("Trajectory")),
+                        (PhoneTab::Limits, tr("Limits")),
+                    ],
+                ) {
+                    requests.phone_tab = Some(tab);
                 }
             });
-        requests
+            // What the table or graph is for, and the hold, at a glance.
+            if let Some(row) = solution.at(self.inputs.target_range_m) {
+                let unit = self.unit();
+                let elevation = from_radians(unit, row.elevation_correction);
+                let windage = from_radians(unit, row.windage_correction);
+                let hold = format!(
+                    "{}   {} {:.2}  {} {:.2} {}",
+                    self.title(ui),
+                    if elevation >= 0.0 { "↑" } else { "↓" },
+                    elevation.abs(),
+                    if windage >= 0.0 { "→" } else { "←" },
+                    windage.abs(),
+                    unit_label(unit),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(hold).color(palette.text_muted)).truncate(),
+                    );
+                });
+            }
+        });
+        ui.add_space(4.0);
+        match tab {
+            PhoneTab::Trajectory => {
+                // Less the buttons above the graph and the axis' label
+                // under it.
+                let height = (ui.available_height() - 64.0).max(140.0);
+                self.plot(
+                    ui,
+                    solution,
+                    self.aim.vital_diameter_cm.map(|cm| cm / 200.0),
+                    ethical,
+                    height,
+                );
+            }
+            _ => {
+                egui::ScrollArea::both()
+                    .id_salt("phone-table-full")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.table(ui, solution, ethical, None);
+                        ui.add_space(6.0);
+                        Self::table_note(ui, ethical);
+                        ui.add_space(10.0);
+                    });
+            }
+        }
     }
 
     /// The phone table's ranges, and the button for its columns.
@@ -750,7 +828,7 @@ impl ResultsView<'_> {
                 u.format(Quantity::Distance, table.end_m),
                 u.format(Quantity::Distance, table.step_m)
             ));
-            if ui.button(tr("Columns…")).clicked() {
+            if !self.example && ui.button(tr("Columns…")).clicked() {
                 ui.data_mut(|data| data.insert_temp(id, true));
             }
         });
@@ -766,85 +844,6 @@ impl ResultsView<'_> {
                 ui.data_mut(|data| data.insert_temp(id, false));
             }
         }
-    }
-
-    /// The holds in two big columns, with speed and energy under them.
-    fn hold_card(&self, ui: &mut Ui, row: &ballistics_core::RangeRow, ethical: Option<f64>) {
-        let unit = self.unit();
-        let elevation = from_radians(unit, row.elevation_correction);
-        let windage = from_radians(unit, row.windage_correction);
-        let u = units::prefs(ui.ctx());
-        let palette = theme::palette(ui.ctx());
-        egui::Frame::new()
-            .fill(palette.raised)
-            .stroke(palette.edge)
-            .corner_radius(12)
-            .inner_margin(12)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.columns(2, |columns| {
-                    let hold = |ui: &mut Ui, arrow: &str, value: f64, clicks: i64, way: &str| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{arrow} {:.2} {}",
-                                value.abs(),
-                                unit_label(unit)
-                            ))
-                            .size(24.0)
-                            .strong(),
-                        );
-                        ui.weak(format!("{} {way}", super::clicks_text(clicks.abs())));
-                    };
-                    hold(
-                        &mut columns[0],
-                        if elevation >= 0.0 { "↑" } else { "↓" },
-                        elevation,
-                        self.clicks(elevation),
-                        if elevation >= 0.0 {
-                            tr("up")
-                        } else {
-                            tr("down")
-                        },
-                    );
-                    columns[1].with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        hold(
-                            ui,
-                            if windage >= 0.0 { "→" } else { "←" },
-                            windage,
-                            self.clicks(windage),
-                            if windage >= 0.0 {
-                                tr("right")
-                            } else {
-                                tr("left")
-                            },
-                        );
-                    });
-                });
-                ui.weak(format!(
-                    "{} · {} · {:.2} s",
-                    u.format(Quantity::Speed, row.velocity),
-                    u.format(Quantity::Energy, row.energy_j),
-                    row.time
-                ));
-                if self.inputs.target_speed > 0.0 {
-                    let lead = ballistics_core::analysis::moving_target_lead(
-                        row,
-                        self.inputs.target_speed,
-                    );
-                    ui.label(trf!(
-                        "Lead {} ({:.2} {})",
-                        u.format(Quantity::ShortLength, lead.distance * 100.0),
-                        from_radians(unit, lead.angle),
-                        unit_label(unit)
-                    ));
-                }
-                if ethical.is_some_and(|limit| row.range > limit) {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        tr("⚠ Beyond your ethical range"),
-                    );
-                }
-            });
     }
 
     /// The scope view with its magnification and width beside it, the
@@ -1189,7 +1188,7 @@ fn target_summary(ui: &Ui, target: &Target, hunting: bool) -> String {
 }
 
 /// A drag ruler for the range: drag sideways in steps of 5.
-fn ruler(ui: &mut Ui, metres: &mut f64, unit: units::Unit) {
+pub(super) fn ruler(ui: &mut Ui, metres: &mut f64, unit: units::Unit) {
     const PIXELS_PER_UNIT: f32 = 3.0;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::drag());
     let id = response.id.with("ruler");
@@ -1359,7 +1358,7 @@ fn measure_with_phone(ui: &mut Ui, degrees: &mut f64) {
 
 /// A clock face around the shooter for the wind's direction: tap or drag
 /// to the hour the wind comes from (half hours too).
-fn wind_clock(ui: &mut Ui, clock: &mut f64) {
+pub(super) fn wind_clock(ui: &mut Ui, clock: &mut f64) {
     let size = ui.available_width().min(240.0);
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
     let center = rect.center();

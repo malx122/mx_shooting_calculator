@@ -6,3 +6,15 @@ dist = "dist"
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080
+
+# Trunk puts an integrity hash on the preload of the app's .wasm file too.
+# Browsers don't check one there and warn about it in the console; the
+# script that loads the app keeps its hash. perl, because sed -i differs
+# between macOS and Linux.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = [
+    "-c",
+    "perl -pi -e 's/(<link rel=\"preload\"[^>]*?) integrity=\"[^\"]*\"/$1/g' \"$TRUNK_STAGING_DIR/index.html\"",
+]

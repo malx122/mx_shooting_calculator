@@ -70,6 +70,14 @@ impl StartupError {
 }
 
 impl eframe::App for StartupError {
+    /// The app started after a reset gets its input as it would alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn raw_input_hook(&mut self, context: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(app) = &mut self.desktop.started {
+            app.raw_input_hook(context, raw_input);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         {

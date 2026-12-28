@@ -12,7 +12,7 @@ use crate::mobile;
 use crate::number_field::NumberField;
 use crate::theme;
 use crate::units::{self, Quantity, optional_quantity, quantity};
-use crate::widgets::{confirm_button, grid, number, text};
+use crate::widgets::{delete_button, grid, number, text};
 
 const SKY: Color32 = Color32::from_rgb(0xC9, 0xD2, 0xBE);
 const FIELD: Color32 = Color32::from_rgb(0xA9, 0xB8, 0x98);
@@ -112,7 +112,11 @@ impl TargetsPage {
     fn detail(&mut self, ui: &mut egui::Ui, data: &Data, actions: &mut Vec<Action>) {
         match &mut self.showing {
             Showing::Nothing => {
-                ui.weak(tr("Choose a target, or make your own."));
+                crate::widgets::empty_state(
+                    ui,
+                    tr("Choose a target"),
+                    tr("Choose a target, or make your own."),
+                );
             }
             Showing::Catalog(id) => {
                 if let Some(target) = Catalog::builtin().target(id)
@@ -175,7 +179,7 @@ impl TargetsPage {
         for target in data.targets.iter().filter(|t| t.matches(&self.search)) {
             let selected =
                 matches!(&self.showing, Showing::Custom(editing) if editing.id == target.id);
-            if ui.selectable_label(selected, &target.name).clicked() {
+            if crate::widgets::list_item(ui, &target.name, "", selected).clicked() {
                 self.showing = Showing::Custom(Box::new(target.clone()));
             }
         }
@@ -190,7 +194,7 @@ impl TargetsPage {
         let mut chosen = None;
         catalog_groups(ui, &self.search, |ui, target| {
             let selected = showing.as_deref() == Some(target.id.as_str());
-            if ui.selectable_label(selected, target_name(target)).clicked() {
+            if crate::widgets::list_item(ui, target_name(target), "", selected).clicked() {
                 chosen = Some(target.id.clone());
             }
         });
@@ -468,10 +472,10 @@ fn editor_fields(
     fields(ui, target, data.country, data.hunting);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button(tr("Save")).clicked() {
+        if ui.add(crate::widgets::primary(ui, tr("Save"))).clicked() {
             actions.push(Action::SaveTarget(target.clone()));
         }
-        if stored && confirm_button(ui, "delete-target", tr("Delete")) {
+        if stored && delete_button(ui, tr("Delete")) {
             actions.push(Action::DeleteTarget(target.id.clone()));
         }
         ui.button(tr("Close")).clicked()
@@ -799,7 +803,7 @@ fn caption(
             u.format(Quantity::ShortLength, height * 100.0)
         ),
         egui::FontId::proportional(11.5),
-        theme::FOREST_900,
+        theme::GRAPHITE_900,
     );
     ui.add_space(2.0);
     let key = match (figure.zones.is_empty(), figure.rings.is_some()) {

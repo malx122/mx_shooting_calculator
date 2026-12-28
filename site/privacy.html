@@ -5,19 +5,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#12261A">
+  <meta name="theme-color" content="#121517">
   <title>MX Shooting Calculator: privacy</title>
   <meta name="description" content="What MX Shooting Calculator stores, where, and what it sends to others.">
   <link rel="icon" href="mxsc-icon.svg">
   <style>
     :root {
-      --forest-950: #0B1A11;
-      --forest-900: #12261A;
-      --forest-800: #183022;
-      --forest-700: #22402E;
-      --forest-600: #2B5A3E;
-      --bone: #F1EADB;
-      --bone-muted: #B8B2A2;
+      --forest-950: #0D0F10;
+      --forest-900: #121517;
+      --forest-800: #181C1E;
+      --forest-700: #22272A;
+      --forest-600: #2E3539;
+      --bone: #E9ECE9;
+      --bone-muted: #9AA3A6;
       --blaze: #E8702A;
       color-scheme: dark;
     }
@@ -86,7 +86,7 @@
   <main>
     <div class="wrap">
       <h1>Privacy</h1>
-      <p class="updated">MX Shooting Calculator · in effect from 21 November 2026</p>
+      <p class="updated">MX Shooting Calculator · in effect from 28 December 2026</p>
 
       <div class="summary">
         <p>Your rifles, shotguns, bullets, targets, shot log, groups, target photos and settings
@@ -102,10 +102,21 @@
         log, your groups and range sessions, and the calculator's settings, including the place
         you last looked up and your county. On a computer it is a database file in your user's app-data folder;
         in the browser it is the browser's storage for this site. Deleting the app's data, or
-        the browser's data for the site, deletes it. <strong>Export backup</strong> in the menu
+        the browser's data for the site, deletes it. <strong>Export backup</strong> in Settings
         saves a copy wherever you choose.</p>
+      <p>The app asks no questions when it starts. To show the right hunting rules it guesses
+        your country, Sweden or Finland, from two things your device already says about itself:
+        the time zone its clock is set to and its language. Both are read on the device and
+        sent nowhere, and the guess is not kept: it is made again each time the app starts,
+        until you choose a country yourself under <strong>Settings › Hunting rules</strong>.
+        That choice is kept on the device like your other settings.</p>
+      <p>Until you add a gun, Calculate shows an example rifle that is built into the app. It
+        is not saved with your data and is not synced.</p>
       <p>Card settings, including stands and named label designs with their fonts,
         colours, marker styles and print choices, stay on this device. They are not included in
+        exported backups or sync copies.</p>
+      <p>The comparisons you make on <strong>Compare</strong> (their names, which loads they
+        hold, the target and the range) stay on this device too, and are not included in
         exported backups or sync copies.</p>
 
       <h2>Groups and target photos</h2>
@@ -232,7 +243,7 @@
 
       <h2>Updates on a computer</h2>
       <p>The desktop app looks for a new version only if you turn on <strong>Check for
-        updates when the app starts</strong> in its menu (it is off until you do), or press
+        updates when the app starts</strong> in Settings (it is off until you do), or press
         <strong>Check now</strong>. It then downloads the latest release's update information
         from GitHub, where the app's releases are kept. Nothing is sent with it: GitHub sees
         the request and your IP address, as with any download. If you choose <strong>Update

@@ -237,7 +237,7 @@ impl Figure {
             Part::new(
                 circle(vital_radius),
                 theme::MEADOW.gamma_multiply(0.55),
-                Some(theme::FOREST_600),
+                Some(theme::GRAPHITE_600),
             )
         } else {
             Part::new(

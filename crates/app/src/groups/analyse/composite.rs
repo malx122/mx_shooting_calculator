@@ -220,7 +220,7 @@ pub fn show(
                 updated.id = analysis.id.clone();
                 actions.push(Action::SaveAnalysis(updated));
             }
-            if crate::widgets::confirm_button(ui, "composite-delete", tr("Delete composite")) {
+            if crate::widgets::delete_button(ui, tr("Delete composite")) {
                 actions.push(Action::DeleteAnalysis(analysis.id.clone()));
                 state.saved = None;
             }

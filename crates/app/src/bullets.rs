@@ -17,7 +17,7 @@ use crate::number_field::NumberField;
 use crate::theme;
 use crate::units::{self, Quantity, optional_quantity, quantity};
 use crate::widgets::{
-    caliber_name, caliber_picker, confirm_button, fold, grid, optional_number, text,
+    caliber_name, caliber_picker, delete_button, fold, grid, optional_number, text,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,11 +63,15 @@ pub struct BulletsPage {
     printed: Option<(String, String, bool)>,
     /// Cut the caliber's name into the printed case.
     engrave: bool,
+    /// On a phone: the caliber's cartridge or shell is showing, in a sheet
+    /// opened from the button beside the caliber.
+    cartridge_open: bool,
 }
 
 impl Default for BulletsPage {
     fn default() -> Self {
         Self {
+            cartridge_open: false,
             view: View::Collection,
             caliber: String::new(),
             caliber_search: String::new(),
@@ -95,11 +99,14 @@ impl BulletsPage {
     pub fn depth(&self) -> usize {
         usize::from(
             self.view == View::Collection && (self.editing.is_some() || self.shell.is_some()),
-        )
+        ) + usize::from(self.cartridge_open)
     }
 
     /// Back to the list, dropping the open editor's unsaved changes.
     pub fn back(&mut self) {
+        if std::mem::take(&mut self.cartridge_open) {
+            return;
+        }
         self.editing = None;
         self.shell = None;
     }
@@ -169,16 +176,42 @@ impl BulletsPage {
 
     pub fn show(&mut self, ui: &mut egui::Ui, data: &Data) -> Vec<Action> {
         let mut actions = Vec::new();
+        let narrow = mobile::is_narrow(ui.ctx());
         egui::Panel::top("bullets-toolbar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.view, View::Collection, tr("My ammunition"));
-                ui.selectable_value(&mut self.view, View::Catalog, tr("Catalog"));
-                if self.view == View::Catalog {
-                    ui.separator();
+            // On a phone a row each for where, what kind and which caliber;
+            // on a computer they share one.
+            let rows = |ui: &mut egui::Ui, row: &mut dyn FnMut(&mut egui::Ui, usize)| {
+                if narrow {
+                    for index in 0..3 {
+                        ui.horizontal(|ui| row(ui, index));
+                    }
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for index in 0..3 {
+                            row(ui, index);
+                        }
+                    });
+                }
+            };
+            rows(ui, &mut |ui, index| match index {
+                0 => {
+                    ui.selectable_value(&mut self.view, View::Collection, tr("My ammunition"));
+                    ui.selectable_value(&mut self.view, View::Catalog, tr("Catalog"));
+                }
+                1 if self.view == View::Catalog => {
+                    if !narrow {
+                        ui.separator();
+                    }
                     ui.selectable_value(&mut self.catalog_for, CatalogFor::Rifle, tr("Rifle"));
                     ui.selectable_value(&mut self.catalog_for, CatalogFor::Shotgun, tr("Shotgun"));
-                    ui.label(tr("Caliber"));
-                    match self.catalog_for {
+                }
+                2 if self.view == View::Catalog => {
+                    if !narrow {
+                        ui.label(tr("Caliber"));
+                    }
+                    let catalog = Catalog::builtin();
+                    // Whether the caliber has a cartridge or shell to show.
+                    let drawn = match self.catalog_for {
                         CatalogFor::Rifle => {
                             if let Some(caliber) = caliber_picker(
                                 ui,
@@ -188,6 +221,9 @@ impl BulletsPage {
                             ) {
                                 self.caliber = caliber.key.clone();
                             }
+                            catalog
+                                .caliber(&self.caliber)
+                                .is_some_and(|caliber| caliber.cartridge.is_some())
                         }
                         CatalogFor::Shotgun => {
                             let mut key = self.shotgun_caliber.clone().unwrap_or_default();
@@ -195,11 +231,34 @@ impl BulletsPage {
                             if !key.is_empty() {
                                 self.shotgun_caliber = Some(key);
                             }
+                            self.shotgun_caliber
+                                .as_deref()
+                                .and_then(|key| catalog.shotgun_caliber(key))
+                                .is_some_and(|caliber| caliber.printed().is_some())
+                        }
+                    };
+                    // On a phone the cartridge is a sheet away, from here:
+                    // the page is the ammunition's.
+                    if narrow && drawn {
+                        let label = match self.catalog_for {
+                            CatalogFor::Rifle => tr("Cartridge"),
+                            CatalogFor::Shotgun => tr("Shell"),
+                        };
+                        if ui
+                            .button(label)
+                            .on_hover_text(tr("in 3D, its measurements, a file to print"))
+                            .clicked()
+                        {
+                            self.cartridge_open = true;
                         }
                     }
                 }
+                _ => {}
             });
         });
+        if !narrow || self.view != View::Catalog {
+            self.cartridge_open = false;
+        }
         match (self.view, self.catalog_for) {
             (View::Collection, _) => self.collection(ui, data, &mut actions),
             (View::Catalog, CatalogFor::Rifle) => self.catalog(ui, data),
@@ -315,8 +374,7 @@ impl BulletsPage {
                     };
                     mobile::list_row(ui, &bullet.display_name(), detail, selected).clicked()
                 } else {
-                    ui.selectable_label(selected, bullet.display_name())
-                        .clicked()
+                    crate::widgets::list_item(ui, &bullet.display_name(), "", selected).clicked()
                 };
                 if clicked {
                     self.shell = None;
@@ -359,8 +417,7 @@ impl BulletsPage {
                     };
                     mobile::list_row(ui, &shell.display_name(), detail, selected).clicked()
                 } else {
-                    ui.selectable_label(selected, shell.display_name())
-                        .clicked()
+                    crate::widgets::list_item(ui, &shell.display_name(), "", selected).clicked()
                 };
                 if clicked {
                     self.editing = None;
@@ -384,7 +441,11 @@ impl BulletsPage {
             return;
         }
         let Some(bullet) = &mut self.editing else {
-            ui.weak(tr("Choose a bullet or shell, or add one."));
+            crate::widgets::empty_state(
+                ui,
+                tr("Choose ammunition"),
+                tr("Choose a bullet or shell, or add one."),
+            );
             return;
         };
         let stored = data.bullets.iter().find(|stored| stored.id == bullet.id);
@@ -412,7 +473,7 @@ impl BulletsPage {
                 ui.horizontal_wrapped(|ui| {
                     let save = ui.add_enabled(
                         problem.is_none() && changed,
-                        egui::Button::new(RichText::new(tr("Save")).strong()),
+                        crate::widgets::primary(ui, tr("Save")),
                     );
                     if save.clicked() {
                         actions.push(Action::SaveBullet(Box::new(bullet.clone())));
@@ -421,7 +482,7 @@ impl BulletsPage {
                         if changed && ui.button(tr("Undo changes")).clicked() {
                             *bullet = stored.clone();
                         }
-                        if confirm_button(ui, "delete-bullet", tr("Delete")) {
+                        if delete_button(ui, tr("Delete")) {
                             actions.push(Action::DeleteBullet(stored.id.clone()));
                         }
                     } else if ui.button(tr("Cancel")).clicked() {
@@ -501,7 +562,7 @@ impl BulletsPage {
                 ui.horizontal_wrapped(|ui| {
                     let save = ui.add_enabled(
                         problem.is_none() && changed,
-                        egui::Button::new(RichText::new(tr("Save")).strong()),
+                        crate::widgets::primary(ui, tr("Save")),
                     );
                     if save.clicked() {
                         actions.push(Action::SaveShell(Box::new(shell.clone())));
@@ -510,7 +571,7 @@ impl BulletsPage {
                         if changed && ui.button(tr("Undo changes")).clicked() {
                             *shell = stored.clone();
                         }
-                        if confirm_button(ui, "delete-shell", tr("Delete")) {
+                        if delete_button(ui, tr("Delete")) {
                             actions.push(Action::DeleteShell(stored.id.clone()));
                         }
                     } else if ui.button(tr("Cancel")).clicked() {
@@ -602,6 +663,8 @@ impl BulletsPage {
             if let Some(printable) = caliber.printed() {
                 // The shell in 3D with its printing under it, as for rifles.
                 let (engrave, printed) = (&mut self.engrave, &mut self.printed);
+                // On a phone the list comes first, as for rifles.
+                let mut view = |ui: &mut egui::Ui| {
                 let width = ui.available_width();
                 crate::cartridge_drawing::with_3d(ui, printable.cartridge, width, 200.0, 110.0, "shell-catalog", |ui| {
                     ui.vertical_centered(|ui| {
@@ -626,7 +689,16 @@ impl BulletsPage {
                         }
                     });
                 });
-                ui.separator();
+                };
+                if !mobile::is_narrow(ui.ctx()) {
+                    view(ui);
+                    ui.separator();
+                } else if self.cartridge_open {
+                    let shown = mobile::sheet(ui.ctx(), "catalog-shell", &caliber.name, view);
+                    if shown.closed {
+                        self.cartridge_open = false;
+                    }
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -659,6 +731,55 @@ impl BulletsPage {
                 return;
             }
             let mut chosen = None;
+            if mobile::is_narrow(ui.ctx()) {
+                // A row each on a phone, as for bullets.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for entry in entries {
+                            let owned = data.shells.iter().any(|shell| {
+                                shell.catalog_id.as_deref() == Some(entry.id.as_str())
+                            });
+                            let mut facts = Vec::new();
+                            if owned {
+                                facts.push(tr("✔ added").to_owned());
+                            }
+                            match entry.payload {
+                                Payload::Shot {
+                                    material,
+                                    pellet_mm,
+                                    load_g,
+                                } => {
+                                    facts.push(tr_data(material.label()).to_owned());
+                                    facts.push(format!(
+                                        "{} · {pellet_mm:.2} mm",
+                                        entry.size_label.as_deref().unwrap_or("–")
+                                    ));
+                                    facts.push(u.format(Quantity::BulletMass, load_g));
+                                }
+                                Payload::Slug { mass_g, .. } => {
+                                    facts.push(tr("Slug").to_owned());
+                                    facts.push(u.format(Quantity::BulletMass, mass_g));
+                                }
+                            }
+                            facts.push(u.format(Quantity::Speed, entry.velocity_mps));
+                            let title = format!(
+                                "{} {} · {}/{}",
+                                entry.manufacturer,
+                                entry.product,
+                                crate::widgets::shotgun_caliber_name(&entry.caliber)
+                                    .split('/')
+                                    .next()
+                                    .unwrap_or_default(),
+                                entry.length_mm
+                            );
+                            let row = mobile::list_row(ui, &title, &facts.join(" · "), owned);
+                            if row.clicked() && !owned {
+                                chosen = Some(entry);
+                            }
+                        }
+                    });
+            } else {
             egui::ScrollArea::both().show(ui, |ui| {
                 egui::Grid::new("shell-catalog")
                     .striped(true)
@@ -740,6 +861,7 @@ impl BulletsPage {
                         }
                     });
             });
+            }
             if let Some(entry) = chosen {
                 let shell = entry.to_collection();
                 // Only looked at, it isn't an unsaved change.
@@ -777,6 +899,9 @@ impl BulletsPage {
             if let Some(cartridge) = &caliber.cartridge {
                 // The 3D view with its printing under it, the measurements beside.
                 let (engrave, printed) = (&mut self.engrave, &mut self.printed);
+                // On a phone the list comes first: the cartridge is one fold
+                // away, or there would be no room left for the ammunition.
+                let mut view = |ui: &mut egui::Ui| {
                 let width = ui.available_width();
                 crate::cartridge_drawing::with_3d(ui, cartridge, width, 200.0, 110.0, "catalog", |ui| {
                     ui.vertical_centered(|ui| {
@@ -808,7 +933,16 @@ impl BulletsPage {
                         }
                     });
                 });
-                ui.separator();
+                };
+                if !mobile::is_narrow(ui.ctx()) {
+                    view(ui);
+                    ui.separator();
+                } else if self.cartridge_open {
+                    let shown = mobile::sheet(context, "catalog-cartridge", &caliber.name, view);
+                    if shown.closed {
+                        self.cartridge_open = false;
+                    }
+                }
             }
 
             ui.horizontal_wrapped(|ui| {
@@ -837,6 +971,55 @@ impl BulletsPage {
             let mut chosen = None;
             let country = data.country;
             let levels = &mut self.levels;
+            if mobile::is_narrow(ui.ctx()) {
+                // On a phone a row each, with what tells them apart under
+                // the name: a table this wide would hide it off the screen.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for entry in entries {
+                            let owned = data.bullets.iter().any(|b| {
+                                b.catalog_id.as_deref() == Some(entry.id.as_str())
+                                    && b.caliber == caliber.key
+                            });
+                            let grains = entry.mass_gr.unwrap_or(entry.mass_g / GRAMS_PER_GRAIN);
+                            let mut facts = vec![
+                                match entry.kind {
+                                    CatalogKind::Ammunition => tr("Factory").to_owned(),
+                                    CatalogKind::Component => tr("Component").to_owned(),
+                                },
+                                format!("{:.1} g / {grains:.0} gr", entry.mass_g),
+                            ];
+                            if let Some(velocity) = entry.muzzle_velocity_mps {
+                                facts.push(u.format(Quantity::Speed, velocity));
+                            }
+                            if let Some(country) = country {
+                                let level = *levels
+                                    .entry((entry.id.clone(), caliber.key.clone(), country))
+                                    .or_insert_with(|| {
+                                        ballistics_shot::level_of(
+                                            &entry.to_collection(caliber),
+                                            country,
+                                        )
+                                    });
+                                if let Some(level) = level {
+                                    facts.push(trf!("{} class", country.code()) + &format!(" {level}"));
+                                }
+                            }
+                            if entry.lead_free {
+                                facts.push(tr("lead-free").to_owned());
+                            }
+                            if owned {
+                                facts.insert(0, tr("✔ added").to_owned());
+                            }
+                            let title = format!("{} {}", entry.manufacturer, entry.product);
+                            let row = mobile::list_row(ui, &title, &facts.join(" · "), owned);
+                            if row.clicked() && !owned {
+                                chosen = Some(entry);
+                            }
+                        }
+                    });
+            } else {
             egui::ScrollArea::both().show(ui, |ui| {
                 egui::Grid::new("catalog").striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
                     let class = country.map(|country| trf!("{} class", country.code()));
@@ -912,6 +1095,7 @@ impl BulletsPage {
                     }
                 });
             });
+            }
             if let Some(entry) = chosen {
                 let bullet = entry.to_collection(caliber);
                 // Only looked at, it isn't an unsaved change.

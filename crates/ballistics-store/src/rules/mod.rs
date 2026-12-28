@@ -97,6 +97,24 @@ impl Country {
             _ => None,
         }
     }
+
+    /// The country a time zone lies in ("Europe/Stockholm").
+    pub fn from_time_zone(zone: &str) -> Option<Country> {
+        match zone.trim() {
+            "Europe/Stockholm" => Some(Country::Sweden),
+            "Europe/Helsinki" | "Europe/Mariehamn" => Some(Country::Finland),
+            _ => None,
+        }
+    }
+
+    /// A guess at where the hunter hunts, from what the device already
+    /// says about itself: where its clock is set, else its language. A
+    /// guess only: the app shows it, and the hunter can change it.
+    pub fn guess(locale: Option<&str>, time_zone: Option<&str>) -> Option<Country> {
+        time_zone
+            .and_then(Country::from_time_zone)
+            .or_else(|| locale.and_then(Country::from_locale))
+    }
 }
 
 /// What the rules look at in a load.
@@ -192,6 +210,31 @@ mod tests {
         assert_eq!(Country::from_locale("en-GB"), None);
         assert_eq!(Country::from_locale("en"), None);
         assert_eq!(Country::from_locale(""), None);
+    }
+
+    #[test]
+    fn the_clock_says_more_than_the_language() {
+        let guess = Country::guess;
+        assert_eq!(
+            guess(Some("en-US"), Some("Europe/Stockholm")),
+            Some(Country::Sweden)
+        );
+        assert_eq!(
+            guess(Some("sv-SE"), Some("Europe/Helsinki")),
+            Some(Country::Finland)
+        );
+        assert_eq!(
+            guess(None, Some("Europe/Mariehamn")),
+            Some(Country::Finland)
+        );
+        // Abroad, or a clock that can't be read: the language decides.
+        assert_eq!(
+            guess(Some("sv-SE"), Some("Asia/Bangkok")),
+            Some(Country::Sweden)
+        );
+        assert_eq!(guess(Some("fi"), None), Some(Country::Finland));
+        assert_eq!(guess(Some("en-GB"), Some("Europe/London")), None);
+        assert_eq!(guess(None, None), None);
     }
 
     #[test]

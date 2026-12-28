@@ -103,6 +103,43 @@ pub fn utc_offset_minutes(unix_ms: i64) -> Option<f64> {
     }
 }
 
+/// The time zone the device's clock is set to ("Europe/Stockholm"), where
+/// the device says. Read on the device, sent nowhere: it only helps guess
+/// whose hunting rules to show.
+pub fn time_zone() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::time_zone();
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        if let Ok(zone) = std::env::var("TZ")
+            && let Some(name) = zone_name(&zone)
+        {
+            return Some(name);
+        }
+        // The system's zone is a link into its zone files.
+        let link = std::fs::read_link("/etc/localtime").ok()?;
+        zone_name(&link.to_string_lossy())
+    }
+    #[cfg(not(any(unix, target_arch = "wasm32")))]
+    None
+}
+
+/// "Europe/Stockholm" from a zone name or a path into the zone files.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn zone_name(text: &str) -> Option<String> {
+    let text = text.trim_start_matches(':');
+    let name = match text.rsplit_once("zoneinfo/") {
+        Some((_, name)) => name,
+        None => text,
+    };
+    let known = name.contains('/')
+        && !name.starts_with('/')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_-+".contains(c));
+    known.then(|| name.to_owned())
+}
+
 /// Whether the device has a compass (a phone in the browser).
 pub fn has_compass() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -125,4 +162,27 @@ pub fn heading() -> Option<f64> {
     return crate::web::heading();
     #[cfg(not(target_arch = "wasm32"))]
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zone_name;
+
+    #[test]
+    fn the_zone_is_read_from_a_name_or_a_link() {
+        let stockholm = Some("Europe/Stockholm".to_owned());
+        assert_eq!(zone_name("Europe/Stockholm"), stockholm);
+        assert_eq!(zone_name(":Europe/Stockholm"), stockholm);
+        assert_eq!(
+            zone_name("/var/db/timezone/zoneinfo/Europe/Stockholm"),
+            stockholm
+        );
+        assert_eq!(
+            zone_name("/usr/share/zoneinfo/America/Argentina/Ushuaia"),
+            Some("America/Argentina/Ushuaia".to_owned())
+        );
+        assert_eq!(zone_name("CET-1CEST,M3.5.0,M10.5.0/3"), None);
+        assert_eq!(zone_name("UTC"), None);
+        assert_eq!(zone_name("/etc/localtime"), None);
+    }
 }

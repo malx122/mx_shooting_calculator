@@ -1073,6 +1073,19 @@ fn backups_from_the_earlier_app_names_still_import() {
 }
 
 #[test]
+fn the_example_is_a_rifle_with_a_bullet_that_fits_and_saves_nothing() {
+    let store = Store::open_in_memory().unwrap();
+    let (rifle, bullet) = Store::example().expect("the demo data has an example");
+    assert_eq!(rifle.caliber, bullet.caliber);
+    assert!(rifle.validate().is_ok() && bullet.validate().is_ok());
+    assert!(
+        rifle.scope_id.is_some(),
+        "the example shows a scope picture"
+    );
+    assert!(store.rifles().unwrap().is_empty());
+}
+
+#[test]
 fn demo_data_loads_once() {
     let mut store = Store::open_in_memory().unwrap();
     let first = store.load_demo().unwrap();

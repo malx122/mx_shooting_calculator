@@ -494,7 +494,7 @@ impl Eyepiece {
         self.painter.circle_stroke(
             self.center,
             self.radius,
-            Stroke::new(5.0_f32, theme::FOREST_950),
+            Stroke::new(5.0_f32, theme::GRAPHITE_950),
         );
     }
 }

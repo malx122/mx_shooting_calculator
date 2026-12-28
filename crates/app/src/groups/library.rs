@@ -266,6 +266,8 @@ pub enum Event {
     Grid,
     /// The phone's Analyse button.
     Analyse,
+    /// The range sessions: the days these groups were shot on.
+    Sessions,
     OpenAnalysis(String),
     Compare(Vec<String>),
     Composite(Vec<String>),
@@ -369,6 +371,13 @@ pub fn show(
         if !phone {
             ui.weak(tr("Or drop a photo of the target onto the window."));
             ui.weak(tr("Ctrl/⌘-click or Shift-click groups to pick several."));
+        }
+        if ui
+            .link(tr("Sessions"))
+            .on_hover_text(tr("Days at the range, with their weather and groups"))
+            .clicked()
+        {
+            event = Some(Event::Sessions);
         }
         ui.add_space(4.0);
         filter_bar(ui, data, filters);

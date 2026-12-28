@@ -26,7 +26,7 @@ use crate::sensors::{self, Fix};
 use crate::theme;
 use crate::units::{self, Quantity};
 use crate::weather::{Place, compass_point};
-use crate::widgets::{confirm_button, fold, grid};
+use crate::widgets::{delete_button, fold, grid};
 
 /// A record of the shot Calculate shows: the solution at the range, in the
 /// weather and wind set there. The app adds the bullet's name as it saves.
@@ -271,8 +271,7 @@ impl ShotLogPage {
             let clicked = if phone {
                 mobile::list_row(ui, &title, &detail, selected).clicked()
             } else {
-                ui.selectable_label(selected, format!("{title}\n{detail}"))
-                    .clicked()
+                crate::widgets::list_item(ui, &title, &detail, selected).clicked()
             };
             if clicked {
                 chosen = Some(shot.clone());
@@ -292,9 +291,11 @@ impl ShotLogPage {
         actions: &mut Vec<Action>,
     ) {
         let Some(shot) = &mut self.open else {
-            ui.weak(tr(
-                "Choose a shot, or log one from the results on Calculate.",
-            ));
+            crate::widgets::empty_state(
+                ui,
+                tr("Choose a shot"),
+                tr("Choose a shot, or log one from the results on Calculate."),
+            );
             return;
         };
         let u = units::prefs(ui.ctx());
@@ -352,10 +353,10 @@ impl ShotLogPage {
         let stored = data.shots.iter().find(|stored| stored.id == shot.id);
         let close = ui
             .horizontal(|ui| {
-                if ui.button(tr("Save")).clicked() {
+                if ui.add(crate::widgets::primary(ui, tr("Save"))).clicked() {
                     actions.push(Action::SaveShot(shot.clone()));
                 }
-                if stored.is_some() && confirm_button(ui, "delete-shot", tr("Delete")) {
+                if stored.is_some() && delete_button(ui, tr("Delete")) {
                     actions.push(Action::DeleteShot(shot.id.clone()));
                 }
                 let close = ui.button(tr("Close")).clicked();
@@ -595,7 +596,7 @@ fn whereabouts(
     let context = ui.ctx().clone();
     grid(ui, "shot-where", |ui| {
         ui.label(tr("Your position"));
-        ui.horizontal_wrapped(|ui| {
+        crate::widgets::cell_row(ui, |ui| {
             match &mut shot.position {
                 Some(position) => {
                     let point = &mut position.point;
@@ -674,7 +675,7 @@ fn whereabouts(
         ui.end_row();
 
         ui.label(tr("Bearing to the animal"));
-        ui.horizontal_wrapped(|ui| {
+        crate::widgets::cell_row(ui, |ui| {
             match &mut shot.bearing_degrees {
                 Some(bearing) => {
                     ui.add(

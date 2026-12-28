@@ -118,7 +118,7 @@ impl CalculatorPage {
         aim: &Aim,
     ) {
         let conditions = self.inputs.conditions();
-        self.shotgun.show(
+        let compare = self.shotgun.show(
             ui,
             data,
             shotgun,
@@ -129,6 +129,9 @@ impl CalculatorPage {
             self.inputs.target_speed,
             &conditions,
         );
+        if compare {
+            self.compare_asked = true;
+        }
     }
 
     /// The gun, its shell and barrel, as the rifle and bullet are chosen.
@@ -142,8 +145,6 @@ impl CalculatorPage {
         actions: &mut Vec<Action>,
     ) {
         let u = units::prefs(ui.ctx());
-        ui.heading(tr("Calculate"));
-        ui.add_space(4.0);
         grid(ui, "shotgun-equipment", |ui| {
             ui.label(tr("Gun"));
             egui::ComboBox::from_id_salt("rifle")

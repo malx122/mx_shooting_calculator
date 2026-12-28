@@ -126,7 +126,7 @@ pub fn show(
     ui.horizontal_wrapped(|ui| {
         match saved {
             Some(analysis) => {
-                if crate::widgets::confirm_button(ui, "compare-delete", tr("Delete comparison")) {
+                if crate::widgets::delete_button(ui, tr("Delete comparison")) {
                     actions.push(Action::DeleteAnalysis(analysis.id.clone()));
                     state.saved = None;
                 }

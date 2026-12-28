@@ -524,7 +524,13 @@ fn buttons(
     let check = zero.check.as_ref().and_then(|check| check.as_ref().ok());
     let rifle = data.rifles.iter().find(|rifle| rifle.id == scope.rifle_id);
     ui.horizontal_wrapped(|ui| {
-        if crate::widgets::confirm_button(ui, "zero-reset", tr("Mark zero reset now")) {
+        let reset = ui
+            .button(tr("Mark zero reset now"))
+            .on_hover_text(tr(
+                "Zero checks start from now. Undo is offered for a few seconds after.",
+            ))
+            .clicked();
+        if crate::widgets::once(ui, reset) {
             let reset = ZeroReset::new(&scope.rifle_id, scope.barrel.one(), now_ms());
             actions.push(Action::SaveZeroReset(reset));
         }

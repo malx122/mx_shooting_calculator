@@ -779,6 +779,9 @@ impl GroupsPage {
             }
             Some(library::Event::Grid) => self.sheet = Some(Sheet::Grid),
             Some(library::Event::Analyse) => self.view = View::Analyse,
+            Some(library::Event::Sessions) => {
+                actions.push(Action::Goto(crate::app::Page::Sessions));
+            }
             Some(library::Event::OpenAnalysis(id)) => {
                 if let Some(analysis) = data.groups.analyses.iter().find(|a| a.id == id) {
                     self.analyse.open_saved(analysis, data);
@@ -1170,7 +1173,7 @@ impl GroupsPage {
                 ui.horizontal(|ui| {
                     let changed = open.form.changed(stored);
                     if ui
-                        .add_enabled(changed, egui::Button::new(tr("Save")))
+                        .add_enabled(changed, crate::widgets::primary(ui, tr("Save")))
                         .clicked()
                     {
                         save_details(open, stored, data, actions);

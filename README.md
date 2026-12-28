@@ -14,8 +14,8 @@ gives:
   the way it is shot in ("13 cm high at 100 m") with a button to make it
   the rifle's zero;
 - lead for moving game;
-- the view through your scope and a 3D view of the shot, with game animals
-  and sport targets at true size;
+- the view through your scope, with game animals and sport targets at true
+  size;
 - a shot log of the shots you took, with the solution the app gave, what
   came of them and, after a shot at game, the way to where the animal
   stood;
@@ -42,7 +42,7 @@ on phones and anywhere else.
 - **Linux** (x86-64): unpack, then `./install.sh` puts the program in
   `~/.local/bin` with a menu entry and icon; or run `./mxsc` from the folder.
 
-**Updates** (desktop, from version 0.8.2): in the menu, **Updates…** turns
+**Updates** (desktop, from version 0.8.2): in Settings, **Updates** turns
 on a check for a new version when the app starts (off until you turn it
 on), or checks now. **Update now** downloads the new version from GitHub,
 checks that it is signed by the app's maker, puts it in place of the old one
@@ -132,10 +132,18 @@ switches to a one-column layout with bigger text and touch targets
     each group folded with a summary.
   - Under it are four tiles: **range**, **shot angle**, **wind** and
     **target**.
-  - Then the holds with **Log this shot**, one line on the legal class, the
-    season and the light (tap it for the details), and the scope view.
-  - Limits, the range table (three columns, or all) and the trajectory
-    (2D/3D) fold out below.
+  - Then the hold alone, in large digits, and one line on the legal class,
+    the season and the light (tap it for the details).
+  - Under it four tabs, one showing at a time: **Scope** (the view through
+    it), **Table** (the range table, three columns or all), **Trajectory**
+    and **Limits** (the ethical max, hit chance, dead-on hold, what the
+    bullet has left at the target, and the zeros).
+  - Turn the phone on its side with **Table** or **Trajectory** open and
+    it takes the whole screen: the table with every column, the graph as
+    large as fits. Another tab, or turning the phone back, leaves it.
+  - **•••** in the top bar is the phone's "more": **Field mode**, **Log
+    this shot**, Cards, the shot log and sessions. They are menu matters,
+    kept off the calculation.
 - **Pickers:** sheets that slide up from the bottom (on a desktop, the same
   pickers open as dialogs from the tiles).
   - **Range:** a drag ruler, ± steps, and distances from the range table
@@ -162,8 +170,8 @@ To make a release:
 
 1. Move the notes under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) to a new
    version heading, and set the same version in `Cargo.toml`. The changelog
-   is compiled into the app and shown under **What's new** (click the
-   version number; on a phone, in the menu), so write it for hunters. A
+   is compiled into the app and shown under **What's new** in Settings
+   (marked with a dot after an update), so write it for hunters. A
    test fails if `Cargo.toml`'s version has no heading in it.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin main v0.2.0`.
 3. The tag builds and publishes the web version, and builds the desktop apps
@@ -222,7 +230,7 @@ repository root.
 To change the sample data:
 
 1. Edit it in the app (`cargo dev`).
-2. Choose **Export backup** in the menu.
+2. Choose **Export backup** in Settings.
 3. Save over `dev-data/sample.json`.
 
 `cargo test` checks that the fixture still imports and that its catalog links
@@ -249,12 +257,37 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
 
 | Name | Hex | Use |
 |---|---|---|
-| Forest | `#12261A` – `#2B5A3E` | backgrounds, panels |
-| Bone | `#F1EADB` | text, the wordmark |
-| Blaze | `#E8702A` | accent, selection, the trajectory |
-| Meadow | `#7FC08C` | the vital zone in the plot |
+| Graphite | `#0D0F10` – `#3D464B` | backgrounds, panels (Dark) |
+| Chalk | `#E9ECE9` | text, the wordmark |
+| Bone | `#F1EADB` | paper, in the app's drawings |
+| Blaze | `#E8702A` | the one accent: selection, the hold's arrows, the trajectory |
+| Meadow | `#7FC08C` | the vital zone in the plot, "allowed" |
+
+The app has three looks, chosen in Settings or stepped through with the look
+button: **Sun** (light, for daylight), **Dark** (graphite) and **Night** (dim
+red on black; every drawing and photo turns red too). Until one is chosen it
+follows the device. The logo in the app follows the look too
+(`mxsc-icon-dark.svg` in graphite, `mxsc-icon-sun.svg` on paper, red in
+Night); the app's own icon, on the dock and the home screen, keeps its
+forest green.
 
 ## How it is used
+
+**Getting around.** The same five places everywhere: Calculate, Guns,
+Ammunition, Groups and Targets. They are tabs along the bottom on a phone, a
+rail of icons in a small window and a sidebar on a wide one, which also has
+Cards, the shot log, sessions and your guns. **Settings** (the gear) holds
+the look, units, language, hunting rules, sync, the watch, backups and what's
+new. On a computer **Search** (Ctrl/⌘K) takes a range ("300"), "wind 4 from
+9", "angle -10", or a few letters of a gun, a bullet, a target, a page or a
+setting.
+
+**Nothing is asked at the start.** Until you add a gun, Calculate shows an
+example rifle (never saved) so the page already answers. Deleting something
+takes it away at once and offers **Undo** for a few seconds; so do
+**Cleaned**, **Retire** and **Mark zero reset now**. The app only asks first
+where nothing can be put back: discarding unsaved changes, deleting the
+synced copy, and starting over with an empty database.
 
 1. **Guns:** add each rifle with:
    - its caliber, from a searchable list of about 50 common calibers;
@@ -334,19 +367,42 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
    corrections** (cant, spin drift, aerodynamic jump, Coriolis) and the
    target's own numbers.
 
-   The results lead with the hold, then (for game, with hunting rules set)
+   The results lead with the hold in large digits, in a card with the
+   **ethical max**, **hit chance**, **dead-on hold** and what the bullet has
+   left at the target. What explains it is folded under **How it lands**
+   and **Zero and stability** (the zeros, muzzle velocity and stability; a
+   very wide window shows them open beside the card). Then (for game, with
+   hunting rules set) the **Rules** button with whose rules they are, and
    pills for the **legal class**, the **season** in your county and today's
-   **shooting light**. The **ethical max**, **hit chance** and **dead-on
-   hold** stand beside the hold (on a computer, above the scope view), with
-   the zeros, muzzle velocity and stability under **Details**. Under the
-   scope view: dial or hold, and the illumination. Under the hold, the
-   **range table** (or the trajectory as a graph or in 3D, one tab away)
-   shows what to dial or hold in large clicks with the angles, drop and
+   **shooting light**. On a computer the view through the scope stands
+   under the inputs; under it: dial or hold, and the illumination. Under
+   the hold, the **range table** (or the trajectory as a graph, one tab
+   away) shows what to dial or hold in large clicks with the angles, drop and
    drift in cm and the rest smaller, the hit chance at each range, the row
    for this shot outlined (or a line between the rows it falls between),
    the dead-on ranges marked green and the ranges past the ethical limit
    red; click a row to shoot at that range. On a computer
    **Columns…** sets its ranges and columns, kept for the rifle.
+
+   **Compare loads** (under ••• on a phone) opens **Compare** with the
+   gun's loads side by side: a page of its own, also in the sidebar. A
+   comparison has a name, a target and a range and is kept on the device;
+   the weather, the wind and the shot's angle are Calculate's. Rifle loads (a rifle's
+   bullets, and any load of another rifle) are shown as **curves** on one
+   graph (drop, wind drift, energy or velocity, with a dot where each load
+   leaves the vital zone or falls under the least energy), **range by
+   range** (what to dial for each, and with two loads their difference),
+   and **at the range**. Shotgun loads (a gun's shells, and any other gun,
+   barrel, choke or shell) are shown as their **patterns** on the animal,
+   the same shot for each with the pellets on the hit area counted, and as
+   **numbers**. A choke the gun hasn't is shown with its nominal pattern.
+
+   **Field mode** (under ••• on a phone, F on a computer) is Calculate
+   for the stand and the range: the hold in huge digits, the range on
+   steppers, recent ranges and a ruler to drag, the wind on steppers and a
+   clock to tap. Tap the rifle's name or swipe the hold for the next rifle.
+   In the Night look steppers replace the ruler and the clock; a wide
+   window shows the range card beside it.
 
    **Weather:** **📍 Weather here** (on a phone or in a browser that may
    know your position) or a place search fills in the temperature,
@@ -366,8 +422,7 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
    size, copy the target on the Targets page. Sport targets have no
    ethical limits. The moose shows the hit area and rings of Svenska
    Jägareförbundet's moose figure, and the results say where a dead-on hold
-   lands ("in the hit area, ring 4"). The target is drawn at true size through the scope and in
-   3D. When the target is game in your country, the results say whether
+   lands ("in the hit area, ring 4"). The target is drawn at true size through the scope. When the target is game in your country, the results say whether
    your load meets the **legal rifle ammunition level** for it, worked out
    from the bullet's weight, whether it expands, lead-free or not, and its
    energy at the muzzle and at 100 m. A bullet whose construction isn't set
@@ -401,24 +456,17 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
    and the sources. The data is the law as of its date: check before you
    hunt. How it is made and updated: [tools/hunting](tools/hunting/README.md).
 
-   **Hunting rules** (in the menu; the header's flag shows the choice)
-   chooses the country: **Sweden** (Naturvårdsverket, NFS 2023:8, classes
+   **Hunting rules** (in Settings, or the **Rules** button beside the law
+   check on Calculate) chooses the country: **Sweden** (Naturvårdsverket, NFS 2023:8, classes
    1–4), **Finland** (Metsästysasetus 666/1993 § 16 a: moose, deer, roe
    deer, fox and small game classes) or **none** for no legal checks. It
-   starts from the device's language and region. Each country's rules are a
+   starts from a guess: the device's time zone, else its language and
+   region. Nothing is asked. Each country's rules are a
    file of their own in `crates/ballistics-store/src/rules/`; adding a
    country means adding a file and its levels to the targets.
 
-   The **Trajectory** can be shown in 2D (a graph of drop and wind drift) or
-   in 3D. The 3D view is a true-scale scene: a hunter at the muzzle, the
-   target at the target range with its vital zone ringed, the
-   bullet's path, the line of sight, the wind and distance marks. Drag to
-   orbit, right-drag to pan, and ⌘/Ctrl + scroll or pinch to zoom. The
-   buttons jump to set views: Overview, Behind the shooter, From the side,
-   At the target and From above. Double-click to return to the overview.
-   It is drawn with egui's painter, so it needs no 3D library. Because the
-   scene is true to scale, the hunter and the target are small at long range
-   in the wide views.
+   The **Trajectory** tab is a graph of drop and wind drift over the range,
+   with the vital zone and the ethical limit marked.
 4. **Targets:** the catalog's game animals and sport targets, and **My
    targets**. The catalog has every species on Svenska Jägareförbundet's
    list of Swedish hunting seasons and Finland's game species (Metsästyslaki
@@ -516,7 +564,7 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
      sheet has the copies, the 50 mm bar, how to wrap it and how to count a
      wind at an angle, and a table of clicks for each range and wind.
 
-6. **Shot log** (in the ••• menu; on a phone, the menu): **Log this shot**
+6. **Shot log** (in the sidebar; on a phone, from Calculate): **Log this shot**
    under the hold on Calculate keeps the shot: the rifle, bullet and
    target, the range, shot angle, wind and weather, the hold the app gave
    (in mil or MOA and in clicks) and the bullet's drop, drift, speed,
@@ -545,19 +593,20 @@ window and dock icon, so no bitmaps are stored. The colors are defined in
    it tells the app where you are, and the app asks only when you press
    Mark my position or Guide me there.
 
-**Hunting or target shooting:** the app asks once what it is used for (and a
-hunter where they hunt); the menu's **Use for** changes it. **Target
-shooting** leaves out everything about hunting: ethical limits, legal
+**Hunting or target shooting:** the app asks nothing when it starts. The
+target decides: an animal brings the ethical limits and the law checks, a
+paper target doesn't. **Use for** in Settings can be set to **Target
+shooting**, which leaves out everything about hunting: ethical limits, legal
 ammunition, seasons and shooting light (stand cards stay, without the
 limits). Every target is then just a hit zone.
 
-**Units** (in the menu): metric or imperial for each quantity separately.
+**Units** (in Settings): metric or imperial for each quantity separately.
 Distance, drop, sight height, velocity, wind speed, temperature, sensitivity,
 pressure (hPa, mmHg or inHg), altitude, energy, bullet weight, length,
 diameter, barrel length and twist can each be set. Values are always stored
 in metric, so changing units never changes your data.
 
-**Language** (in the menu): English, Svenska or Suomi, or **System** to
+**Language** (in Settings): English, Svenska or Suomi, or **System** to
 follow the device (the browser's language on the web, the system's on the
 desktop; English when it is neither Swedish nor Finnish). The catalog's game
 species then go by their Swedish or Finnish names, and the cards print in the
@@ -565,7 +614,7 @@ chosen language. Numbers keep the decimal point for now; decimal commas come
 later. The catalog's notes, the hunting-season notes and What's new stay in
 English.
 
-**Export backup / Import backup…** (in the menu) save and merge your rifles,
+**Export backup / Import backup…** (in Settings) save and merge your rifles,
 bullets, rifle loads, custom scopes, custom targets and shot log as JSON. **Import
 backup…** also reads **Strelok Pro backups
 (`.srl`)**. It shows what it will add, with each rifle's inferred caliber to
@@ -575,7 +624,7 @@ last, so the same file can move data between devices. Backups from earlier
 versions (formats 1 to 5) still import. Restoring a backup brings back
 records deleted since.
 
-**Sync** (in the menu; the header's dot shows how it is doing) keeps your rifles, bullets,
+**Sync** (in Settings; the sidebar's dot shows how it is doing) keeps your rifles, bullets,
 loads, scopes, targets and shot log the same on all your devices, in one of two ways:
 
 - **With Google Drive:** **Sign in with Google** on each device, with the
@@ -597,7 +646,7 @@ later edit work the same way. **Stop syncing here** leaves the device's data
 as it is; **Delete the synced copy** turns sync off on every device. Units
 and calculator inputs stay per device.
 
-**Garmin watch** (in the menu) puts every rifle and load on a Garmin watch
+**Garmin watch** (in Settings) puts every rifle and load on a Garmin watch
 running the app's watch app ([watch/](watch/README.md); the epix (Gen 2)
 first). Pair once: on the watch, **Pair with phone** shows an 8-digit code;
 type it in the app, and the watch lists the rifles and asks whether to use

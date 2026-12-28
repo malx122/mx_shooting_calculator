@@ -30,8 +30,10 @@ use crate::number_field::NumberField;
 use crate::theme;
 use crate::units::{self, Quantity, quantity};
 use crate::widgets::{
-    confirm_button, fold_with, grid, shotgun_caliber_name, shotgun_caliber_picker, text,
+    Stat, delete_button, fold_with, grid, shotgun_caliber_name, shotgun_caliber_picker, text,
 };
+
+pub mod compare;
 
 const SKY: Color32 = Color32::from_rgb(0xC9, 0xD2, 0xBE);
 const FIELD: Color32 = Color32::from_rgb(0xA9, 0xB8, 0x98);
@@ -203,7 +205,7 @@ impl ShotgunEditor {
             if ui
                 .add_enabled(
                     problem.is_none() && changed,
-                    egui::Button::new(RichText::new(tr("Save")).strong()),
+                    crate::widgets::primary(ui, tr("Save")),
                 )
                 .clicked()
             {
@@ -234,7 +236,7 @@ impl ShotgunEditor {
                     *shotgun = stored.clone();
                     self.removed.clear();
                 }
-                if confirm_button(ui, "delete-shotgun", tr("Delete")) {
+                if delete_button(ui, tr("Delete")) {
                     actions.push(Action::DeleteShotgun(shotgun.id.clone()));
                 }
             }
@@ -343,7 +345,7 @@ impl ShotgunEditor {
                 undo = true;
             }
             if let Some(stored) = stored_boards
-                && confirm_button(ui, "delete-boards", tr("Remove the boards"))
+                && delete_button(ui, tr("Remove the boards"))
             {
                 actions.push(Action::DeleteShotgunLoad(stored.id.clone()));
             }
@@ -403,7 +405,8 @@ const SLUG_TABLE_LIMIT_M: f64 = 300.0;
 
 impl ShotgunResults {
     /// The results for a shell from a barrel of the gun, at the day's
-    /// conditions, on `target` at `range_m`.
+    /// conditions, on `target` at `range_m`. Returns true when the hunter
+    /// asks to compare the gun's loads.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -416,21 +419,11 @@ impl ShotgunResults {
         range_m: f64,
         target_speed: f64,
         conditions: &ballistics_shot::Conditions,
-    ) {
+    ) -> bool {
         let load = stored_load(data, &shotgun.id, &shell.id);
         // Shot is flown level, without a rifle's spin or jump: those don't
         // change it, so changing them mustn't work the pellets out again.
-        let conditions = if shell.is_slug() {
-            conditions.clone()
-        } else {
-            ballistics_shot::Conditions {
-                inclination_degrees: 0.0,
-                cant_degrees: 0.0,
-                spin_drift: false,
-                aerodynamic_jump: false,
-                ..conditions.clone()
-            }
-        };
+        let conditions = compare::flown_in(shell, conditions);
         let key = Key {
             shotgun: shotgun.clone(),
             shell: shell.clone(),
@@ -441,11 +434,14 @@ impl ShotgunResults {
         self.work(&key);
         let chosen = self.chosen(&key, range_m);
         let worked = &self.worked.as_ref().expect("just worked out").1;
+        // The answer first, then the animal with the pattern on it, then
+        // the table range by range.
+        let mut shot_table = None;
         let (pattern, pellets, swarm) = match (worked, chosen) {
             (Worked::Failed(problem), _) => {
                 ui.heading(tr("No solution"));
                 ui.colored_label(theme::ALARM, problem.clone());
-                return;
+                return false;
             }
             (Worked::Shot(table), chosen) => {
                 let mut table = (**table).clone();
@@ -453,12 +449,14 @@ impl ShotgunResults {
                     table.rows.push(row);
                     table.rows.sort_by(|a, b| a.range_m.total_cmp(&b.range_m));
                 }
-                shot_results(ui, shotgun, shell, &table, barrel, range_m, data.country);
-                (
+                shot_answer(ui, shotgun, &table, barrel, target, range_m);
+                let shown = (
                     Some(table.pattern),
                     table.pellets,
                     Some(table.swarm.clone()),
-                )
+                );
+                shot_table = Some(table);
+                shown
             }
             (Worked::Slug(muzzle, rows), chosen) => {
                 let mut rows = rows.clone();
@@ -470,11 +468,53 @@ impl ShotgunResults {
                 (None, 0, None)
             }
         };
-        let Some(target) = target else {
-            return;
+        // Right under the answer: the way to the loads side by side. On a
+        // phone it is in the More menu, with what else isn't the answer.
+        let compare = !mobile::is_narrow(ui.ctx()) && {
+            ui.add_space(6.0);
+            ui.button(tr("Compare loads"))
+                .on_hover_text(tr(
+                    "This gun's shells side by side, with any other gun, barrel, choke or shell: \
+                     their patterns on the animal and their numbers",
+                ))
+                .clicked()
         };
+        if let Some(target) = target {
+            self.on_target(
+                ui,
+                data,
+                shotgun,
+                shell,
+                target,
+                range_m,
+                target_speed,
+                pattern
+                    .zip(swarm)
+                    .map(|(pattern, swarm)| (pattern, pellets, swarm)),
+            );
+        }
+        if let Some(table) = shot_table {
+            ui.add_space(10.0);
+            shot_results(ui, shell, &table, range_m, data.country);
+        }
+        compare
+    }
+
+    /// The target: what the law says of the shell for it, and a shot's
+    /// pattern on it.
+    #[allow(clippy::too_many_arguments)]
+    fn on_target(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: &Data,
+        shotgun: &Shotgun,
+        shell: &Shell,
+        target: &Target,
+        range_m: f64,
+        target_speed: f64,
+        shot: Option<(BarrelPattern, usize, Arc<Swarm>)>,
+    ) {
         ui.add_space(10.0);
-        ui.separator();
         ui.heading(target_name(target));
         // The rules know the catalog's species, and copies of them.
         let species = target
@@ -494,7 +534,7 @@ impl ShotgunResults {
                 advice(ui, shell, species, country);
             }
         }
-        if let (Some(pattern), Some(swarm)) = (pattern, swarm) {
+        if let Some((pattern, pellets, swarm)) = shot {
             ui.add_space(6.0);
             if range_m > SHOT_TABLE_LIMIT_M {
                 ui.colored_label(
@@ -542,37 +582,7 @@ impl ShotgunResults {
         if self.worked.as_ref().is_some_and(|(known, _)| known == key) {
             return;
         }
-        let Key {
-            shotgun,
-            shell,
-            load,
-            barrel,
-            conditions,
-        } = key;
-        let worked = match shell.payload {
-            Payload::Shot { .. } => {
-                match shells::shot_table(
-                    shotgun,
-                    *barrel,
-                    shell,
-                    load.as_ref(),
-                    conditions,
-                    &TABLE_RANGES,
-                ) {
-                    Ok(Some(table)) => Worked::Shot(Box::new(table)),
-                    Ok(None) => Worked::Failed(tr("No pattern for this barrel.").to_owned()),
-                    Err(error) => Worked::Failed(error.to_string()),
-                }
-            }
-            Payload::Slug { .. } => {
-                match shells::slug_table(shotgun, shell, conditions, &SLUG_RANGES) {
-                    Ok(Some((muzzle, rows))) => Worked::Slug(muzzle, rows),
-                    Ok(None) => Worked::Failed(String::new()),
-                    Err(error) => Worked::Failed(error.to_string()),
-                }
-            }
-        };
-        self.worked = Some((key.clone(), worked));
+        self.worked = Some((key.clone(), work_out(key)));
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -625,6 +635,40 @@ impl ShotgunResults {
             self.chosen = Some((key.clone(), range_m, row));
         }
         self.chosen.as_ref().map(|(_, _, row)| row.clone())
+    }
+}
+
+/// A shell's table at its own ranges, from a barrel of a gun.
+fn work_out(key: &Key) -> Worked {
+    let Key {
+        shotgun,
+        shell,
+        load,
+        barrel,
+        conditions,
+    } = key;
+    match shell.payload {
+        Payload::Shot { .. } => {
+            match shells::shot_table(
+                shotgun,
+                *barrel,
+                shell,
+                load.as_ref(),
+                conditions,
+                &TABLE_RANGES,
+            ) {
+                Ok(Some(table)) => Worked::Shot(Box::new(table)),
+                Ok(None) => Worked::Failed(tr("No pattern for this barrel.").to_owned()),
+                Err(error) => Worked::Failed(error.to_string()),
+            }
+        }
+        Payload::Slug { .. } => {
+            match shells::slug_table(shotgun, shell, conditions, &SLUG_RANGES) {
+                Ok(Some((muzzle, rows))) => Worked::Slug(muzzle, rows),
+                Ok(None) => Worked::Failed(String::new()),
+                Err(error) => Worked::Failed(error.to_string()),
+            }
+        }
     }
 }
 
@@ -1203,36 +1247,137 @@ pub fn boards_text(count: usize) -> String {
     }
 }
 
-fn shot_results(
+/// The answer for a shot shell at the range: how wide the pattern is and
+/// what a pellet has left, with the numbers that go with them. What
+/// explains them is one fold away.
+fn shot_answer(
     ui: &mut egui::Ui,
     shotgun: &Shotgun,
-    shell: &Shell,
     table: &ShotTable,
     barrel: usize,
+    target: Option<&Target>,
+    chosen_m: f64,
+) {
+    let prefs = units::prefs(ui.ctx());
+    let palette = theme::palette(ui.ctx());
+    let range = prefs.format(Quantity::Distance, chosen_m);
+    let title = match target {
+        Some(target) => trf!("{} at {}", target_name(target), range),
+        None => trf!("Shot at {}", range),
+    };
+    crate::widgets::answer_card(ui, |ui| {
+        ui.label(RichText::new(title).color(palette.text_muted));
+        let row = table
+            .rows
+            .iter()
+            .find(|row| (row.range_m - chosen_m).abs() < 0.01);
+        match row {
+            Some(row) => {
+                let size = crate::widgets::answer_digits(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(size * 0.9, 2.0);
+                    crate::widgets::big_number(
+                        ui,
+                        size,
+                        "",
+                        &prefs.number(Quantity::ShortLength, row.spread_cm, false),
+                        prefs.label(Quantity::ShortLength),
+                        tr("spread, 85 % of the pellets"),
+                    );
+                    crate::widgets::big_number(
+                        ui,
+                        size,
+                        "",
+                        &format!("{:.1}", row.pellet_energy_j),
+                        "J",
+                        tr("a pellet"),
+                    );
+                });
+                ui.add_space(6.0);
+                let mut stats = vec![
+                    Stat::new(
+                        tr("Velocity"),
+                        prefs.format(Quantity::Speed, row.velocity_mps),
+                    )
+                    .note(tr("the front pellets'")),
+                    Stat::new(tr("In 75 cm"), format!("{:.0} %", row.in_75_cm_percent))
+                        .note(tr("the share of the load in the Nordic test's circle")),
+                    Stat::new(
+                        tr("Per dm² in the middle"),
+                        format!("{:.1}", row.middle_per_dm2),
+                    )
+                    .note(tr("pellets on each 10 × 10 cm in the pattern's middle")),
+                    Stat::new(tr("Drop"), prefs.format(Quantity::ShortLength, row.drop_cm))
+                        .note(tr("below the bore's line")),
+                    Stat::new(
+                        tr("Wind drift"),
+                        prefs.format_signed(Quantity::ShortLength, row.drift_cm),
+                    ),
+                ];
+                if let Some(length) = row.string_80_m {
+                    stats.push(
+                        Stat::new(
+                            tr("String"),
+                            format!(
+                                "{:.1} {}",
+                                prefs.show(Quantity::Distance, length),
+                                prefs.label(Quantity::Distance)
+                            ),
+                        )
+                        .note(tr(
+                            "how long the swarm is front to back, 80 % of its pellets",
+                        )),
+                    );
+                }
+                crate::widgets::stats(ui, stats);
+            }
+            None => {
+                ui.colored_label(
+                    palette.alarm,
+                    trf!(
+                        "{} is too far for shot: it is worked out to {} at most.",
+                        range,
+                        prefs.format(Quantity::Distance, SHOT_TABLE_LIMIT_M)
+                    ),
+                );
+            }
+        }
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(tr("How to read this"))
+            .id_salt("shot-how-to-read")
+            .show(ui, |ui| {
+                ui.label(trf!(
+                    "{} pellets, {} at the muzzle. Pattern: {:.0} % in the 30-inch circle at 40 \
+                     yards ({}).",
+                    table.pellets,
+                    prefs.format(Quantity::Speed, table.muzzle_velocity_mps),
+                    table.pattern.percent,
+                    pattern_source(&table.pattern, shotgun, barrel)
+                ));
+                ui.label(tr(
+                    "In today's weather and wind, from Calculate, shot level. Drop is below the \
+                     bore's line; a gun is regulated to make up for some of it, and the pattern \
+                     below is drawn centred where you point.",
+                ));
+                ui.label(tr(
+                    "The pellets don't arrive together: velocity and energy are the front \
+                     pellets'. The string is how long the swarm is front to back, 80 % of its \
+                     pellets; the energy at the back is a pellet's that trails nine in ten.",
+                ));
+            });
+    });
+}
+
+/// The shell range by range, and how far it carries.
+fn shot_results(
+    ui: &mut egui::Ui,
+    shell: &Shell,
+    table: &ShotTable,
     chosen_m: f64,
     country: Option<Country>,
 ) {
     let prefs = units::prefs(ui.ctx());
-    ui.label(
-        RichText::new(trf!(
-            "{} pellets, {} at the muzzle. Pattern: {:.0} % in the 30-inch circle at 40 yards ({}).",
-            table.pellets,
-            prefs.format(Quantity::Speed, table.muzzle_velocity_mps),
-            table.pattern.percent,
-            pattern_source(&table.pattern, shotgun, barrel)
-        ))
-        .strong(),
-    );
-    ui.weak(tr(
-        "In today's weather and wind, from Calculate, shot level. Drop is below the bore's line; \
-         a gun is regulated to make up for some of it, and the pattern below is drawn centred \
-         where you point.",
-    ));
-    ui.weak(tr(
-        "The pellets don't arrive together: velocity and energy are the front pellets'. The \
-         string is how long the swarm is front to back, 80 % of its pellets; the energy at the \
-         back is a pellet's that trails nine in ten.",
-    ));
+    ui.heading(tr("Range by range"));
     ui.add_space(4.0);
     egui::ScrollArea::horizontal()
         .id_salt("shot-table-scroll")
@@ -1606,113 +1751,105 @@ struct Shooting<'a> {
     seed: u64,
 }
 
-/// The pattern at the range on the animal at true size, with the pellets
-/// that land on its hit area counted, this shot and on average. A crossing
-/// animal is led by where it is when the middle of the swarm arrives; the
-/// pellets that arrive before the middle land ahead of that, towards its
-/// head, and those after it behind.
-fn pattern_on_game(
-    ui: &mut egui::Ui,
-    seen: &mut Option<(SeenKey, Seen)>,
-    shooting: Shooting<'_>,
-    country: Option<Country>,
-) {
+impl Shooting<'_> {
+    /// What the shot's pellets on the animal were worked out from.
+    fn key(&self) -> SeenKey {
+        SeenKey {
+            target: self.target.clone(),
+            generation: self.generation,
+            percent: self.percent,
+            pellets: self.pellets,
+            range_m: self.range_m,
+            speed: self.speed,
+            seed: self.seed,
+        }
+    }
+}
+
+/// A shot's pellets on the animal: where each lands, which are on the hit
+/// area, and how many are on average.
+fn see(figure: &Figure, shooting: &Shooting<'_>) -> Seen {
     let Shooting {
         target,
-        species,
         swarm,
-        generation,
         percent,
         pellets,
         range_m,
         speed,
         seed,
-    } = shooting;
-    let figure = Figure::new(target, target.vital_diameter_cm);
+        ..
+    } = *shooting;
     let vital_radius = target.vital_diameter_cm / 200.0;
-    let key = SeenKey {
-        target: target.clone(),
-        generation,
-        percent,
-        pellets,
-        range_m,
-        speed,
-        seed,
+    let on_zone = |point: [f64; 2]| {
+        if figure.zones.is_empty() {
+            point[0].hypot(point[1]) <= vital_radius
+        } else {
+            figure.hit(point).zone.is_some()
+        }
     };
-    if seen.as_ref().is_none_or(|(known, _)| *known != key) {
-        let on_zone = |point: [f64; 2]| {
-            if figure.zones.is_empty() {
-                point[0].hypot(point[1]) <= vital_radius
-            } else {
-                figure.hit(point).zone.is_some()
-            }
-        };
-        let string = swarm.string_at(range_m);
-        let middle = string.map_or(0.0, |string| string.middle_time_s);
-        // Where each pellet lands on the animal, which has moved on by the
-        // time it arrives.
-        let on_animal = |pellet: &pellets::Arrival| {
+    let string = swarm.string_at(range_m);
+    let middle = string.map_or(0.0, |string| string.middle_time_s);
+    // Where each pellet lands on the animal, which has moved on by the
+    // time it arrives.
+    let on_animal = |pellet: &pellets::Arrival| {
+        [
+            pellet.place[0] - speed * (pellet.time_s - middle),
+            pellet.place[1],
+        ]
+    };
+    let shot = swarm.shot(pellets, seed, true).ok();
+    let arrivals = shot
+        .as_ref()
+        .and_then(|shot| swarm.arrivals(shot, percent, range_m).ok())
+        .unwrap_or_default();
+    let places: Vec<[f64; 2]> = arrivals.iter().map(on_animal).collect();
+    let side = arrivals
+        .iter()
+        .map(|pellet| {
             [
-                pellet.place[0] - speed * (pellet.time_s - middle),
+                range_m + (middle - pellet.time_s) * pellet.velocity_mps,
                 pellet.place[1],
             ]
-        };
-        let shot = swarm.shot(pellets, seed, true).ok();
-        let arrivals = shot
-            .as_ref()
-            .and_then(|shot| swarm.arrivals(shot, percent, range_m).ok())
-            .unwrap_or_default();
-        let places: Vec<[f64; 2]> = arrivals.iter().map(on_animal).collect();
-        let side = arrivals
-            .iter()
-            .map(|pellet| {
-                [
-                    range_m + (middle - pellet.time_s) * pellet.velocity_mps,
-                    pellet.place[1],
-                ]
-            })
-            .collect();
-        let marks: Vec<bool> = places.iter().map(|&point| on_zone(point)).collect();
-        let hits = marks.iter().filter(|&&on| on).count();
-        // Its own seed and the load's own pattern, so the average stays put
-        // when only the shot changes.
-        let draws = swarm
-            .shot(AVERAGE_DRAWS, 0x5EED, false)
-            .ok()
-            .and_then(|shot| swarm.arrivals(&shot, percent, range_m).ok())
-            .unwrap_or_default();
-        let on = draws
-            .iter()
-            .filter(|pellet| on_zone(on_animal(pellet)))
-            .count();
-        let average = pellets as f64 * on as f64 / AVERAGE_DRAWS as f64;
-        *seen = Some((
-            key,
-            Seen {
-                places,
-                on_zone: marks,
-                hits,
-                average,
-                side,
-                string,
-                pattern_scale: shot.map_or(1.0, |shot| shot.pattern_scale),
-            },
-        ));
+        })
+        .collect();
+    let marks: Vec<bool> = places.iter().map(|&point| on_zone(point)).collect();
+    let hits = marks.iter().filter(|&&on| on).count();
+    // Its own seed and the load's own pattern, so the average stays put
+    // when only the shot changes.
+    let draws = swarm
+        .shot(AVERAGE_DRAWS, 0x5EED, false)
+        .ok()
+        .and_then(|shot| swarm.arrivals(&shot, percent, range_m).ok())
+        .unwrap_or_default();
+    let on = draws
+        .iter()
+        .filter(|pellet| on_zone(on_animal(pellet)))
+        .count();
+    let average = pellets as f64 * on as f64 / AVERAGE_DRAWS as f64;
+    Seen {
+        places,
+        on_zone: marks,
+        hits,
+        average,
+        side,
+        string,
+        pattern_scale: shot.map_or(1.0, |shot| shot.pattern_scale),
     }
-    let Some((_, seen)) = seen.as_ref() else {
-        return;
-    };
-    let test = species
-        .filter(|_| country == Some(Country::Sweden))
-        .and_then(law::hunting_test_figure);
+}
 
-    let prefs = units::prefs(ui.ctx());
-    let width = ui.available_width().min(760.0);
+/// Paints the animal at true scale in `rect` with a shot's pellets on it,
+/// those on the hit area in orange; and the hunting test's circle, of
+/// `test_circle_cm` across, when there is one.
+fn paint_pattern(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    figure: &Figure,
+    vital_radius: f64,
+    seen: &Seen,
+    test_circle_cm: Option<f64>,
+) {
     let [low, high] = figure.bounds;
     let (span_x, span_y) = ((high[0] - low[0]) * 1.15, (high[1] - low[1]) * 1.2);
-    let height = (width as f64 * span_y / span_x).clamp(160.0, 460.0) as f32;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
     let scale = (rect.width() as f64 / span_x).min(rect.height() as f64 / span_y);
     let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
     let at = |[x, y]: [f64; 2]| -> Pos2 {
@@ -1760,8 +1897,8 @@ fn pattern_on_game(
             painter.add(egui::Shape::closed_line(points, outline));
         }
     }
-    if let Some(test) = test {
-        let radius = test.circle_cm / 200.0;
+    if let Some(circle_cm) = test_circle_cm {
+        let radius = circle_cm / 200.0;
         let points: Vec<Pos2> = (0..=64)
             .map(|i| {
                 let angle = i as f64 / 64.0 * std::f64::consts::TAU;
@@ -1779,6 +1916,55 @@ fn pattern_on_game(
     for (&point, &on) in seen.places.iter().zip(&seen.on_zone) {
         painter.circle_filled(at(point), dot, if on { theme::BLAZE } else { PELLET });
     }
+}
+
+/// The pattern at the range on the animal at true size, with the pellets
+/// that land on its hit area counted, this shot and on average. A crossing
+/// animal is led by where it is when the middle of the swarm arrives; the
+/// pellets that arrive before the middle land ahead of that, towards its
+/// head, and those after it behind.
+fn pattern_on_game(
+    ui: &mut egui::Ui,
+    seen: &mut Option<(SeenKey, Seen)>,
+    shooting: Shooting<'_>,
+    country: Option<Country>,
+) {
+    let Shooting {
+        target,
+        species,
+        percent,
+        pellets,
+        range_m,
+        speed,
+        ..
+    } = shooting;
+    let figure = Figure::new(target, target.vital_diameter_cm);
+    let key = shooting.key();
+    if seen.as_ref().is_none_or(|(known, _)| *known != key) {
+        *seen = Some((key, see(&figure, &shooting)));
+    }
+    let Some((_, seen)) = seen.as_ref() else {
+        return;
+    };
+    let test = species
+        .filter(|_| country == Some(Country::Sweden))
+        .and_then(law::hunting_test_figure);
+
+    let prefs = units::prefs(ui.ctx());
+    let width = ui.available_width().min(760.0);
+    let [low, high] = figure.bounds;
+    let (span_x, span_y) = ((high[0] - low[0]) * 1.15, (high[1] - low[1]) * 1.2);
+    let height = (width as f64 * span_y / span_x).clamp(160.0, 460.0) as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    paint_pattern(
+        &painter,
+        rect,
+        &figure,
+        target.vital_diameter_cm / 200.0,
+        seen,
+        test.map(|test| test.circle_cm),
+    );
     painter.text(
         rect.left_top() + vec2(8.0, 6.0),
         egui::Align2::LEFT_TOP,
@@ -1788,7 +1974,7 @@ fn pattern_on_game(
             pellets
         ),
         egui::FontId::proportional(13.0),
-        theme::FOREST_900,
+        theme::GRAPHITE_900,
     );
     ui.label(trf!(
         "This shot: {} pellets on the hit area; on average {:.0}. Spread (85 %): {}, this \
@@ -1871,7 +2057,7 @@ fn swarm_from_the_side(
     let at = |[along, up]: [f64; 2]| -> Pos2 {
         rect.center() + vec2(((along - middle_x) * scale) as f32, (-up * scale) as f32)
     };
-    let line = Stroke::new(1.0_f32, theme::FOREST_900.gamma_multiply(0.5));
+    let line = Stroke::new(1.0_f32, theme::GRAPHITE_900.gamma_multiply(0.5));
     painter.extend(egui::Shape::dashed_line(
         &[
             pos2(rect.left(), rect.center().y),
@@ -1895,14 +2081,14 @@ fn swarm_from_the_side(
         egui::Align2::LEFT_TOP,
         prefs.format(Quantity::Distance, range_m),
         egui::FontId::proportional(12.0),
-        theme::FOREST_900,
+        theme::GRAPHITE_900,
     );
     painter.text(
         rect.right_top() + vec2(-6.0, 4.0),
         egui::Align2::RIGHT_TOP,
         tr("flying this way →"),
         egui::FontId::proportional(12.0),
-        theme::FOREST_900,
+        theme::GRAPHITE_900,
     );
     ui.weak(trf!(
         "As the middle of the swarm reaches the target (the line). Its front arrives after {:.0} \

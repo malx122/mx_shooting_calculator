@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::bullets::BulletsPage;
 use crate::calculator::{CalculatorPage, Inputs};
 use crate::cards::{CardSettings, CardsPage};
+use crate::compare::ComparePage;
 use crate::groups::rounds::RoundSync;
 use crate::groups::{GroupSave, GroupSettings, GroupsPage};
 use crate::i18n::{self, Language, tr, trf};
@@ -29,17 +30,27 @@ use crate::targets::TargetsPage;
 use crate::theme::{self, ThemeChoice};
 use crate::units::{self, UnitPrefs};
 
+mod navigation;
+mod palette;
+mod settings;
+mod undo;
+
+use undo::Undo;
+
 const CALCULATOR_SETTINGS: &str = "calculator";
 /// The card choices and the hunter's stands.
 const CARD_SETTINGS: &str = "cards";
 /// Whose hunting rules to check: a country, or `null` for none. Absent
-/// until the hunter chooses; then the device's language decides.
+/// until the hunter chooses; until then the device's clock and language
+/// decide.
 const COUNTRY_SETTING: &str = "country";
 /// The language the app is shown in, or `null` for the device's.
 pub(crate) const LANGUAGE_SETTING: &str = "language";
-/// What the app is used for: hunting or target shooting. Absent until asked.
+/// What the app is used for: hunting or target shooting. Absent until the
+/// hunter chooses; hunting until then.
 const PURPOSE_SETTING: &str = "purpose";
-/// The version the hunter last used, to mention an update once.
+/// The version whose news the hunter has seen, to mark What's new after an
+/// update.
 const SEEN_VERSION: &str = "seen_version";
 /// Dark, Sun or the device's theme.
 const THEME_SETTING: &str = "theme";
@@ -72,19 +83,23 @@ impl Purpose {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Calculate,
     Groups,
     Rifles,
     Bullets,
     Targets,
-    /// Reached from the menu on a phone, from a tab on a computer.
+    /// Loads side by side, reached from Calculate and from the sidebar.
+    Compare,
+    /// Reached from Calculate, and from the sidebar on a computer.
     Cards,
-    /// Reached from the menu and from Calculate, not from a tab.
+    /// Reached from Calculate, and from the sidebar on a computer.
     ShotLog,
-    /// Range sessions, reached from the menu.
+    /// Range sessions, reached from Groups and from the sidebar.
     Sessions,
+    /// The look, units, language, sync, backups and what's new.
+    Settings,
 }
 
 pub enum Action {
@@ -116,6 +131,13 @@ pub enum Action {
     ShowShellsFor(String),
     /// Calculate with a gun and its ammunition (gun id, bullet or shell id).
     CalculateWith(String, String),
+    /// Calculate with a shotgun, a shell and one of its barrels.
+    CalculateWithBarrel(String, String, usize),
+    /// Open the Compare page with the loads of the gun on Calculate.
+    CompareLoads,
+    /// Open a page that is about the gun on Calculate, with this gun there
+    /// (gun id): Calculate itself, its cards, the shot log.
+    ShowGun(String, Page),
     /// Open a shotgun with a shell's pattern boards (gun id, shell id).
     EditShotgunLoad(String, String),
     /// Save a shot from Calculate in the log and open it there.
@@ -124,6 +146,12 @@ pub enum Action {
     DeleteShot(String),
     /// Load the built-in demo rifles, bullets, scope, target and groups.
     LoadDemo,
+    /// Choose a backup to bring in.
+    ImportBackup,
+    /// Open the sync settings.
+    OpenSync,
+    /// Choose whose hunting rules to check.
+    ChooseCountry,
     /// Keep a photo just brought in: its bytes and thumbnail in the photo
     /// store. Its record is saved with the first group on it; until then
     /// the bytes go when the app next starts.
@@ -184,6 +212,9 @@ pub struct Data {
     /// After how many rounds a rifle is due a clean, by rifle id, where the
     /// hunter changed it; kept on this device.
     pub clean_after: HashMap<String, u32>,
+    /// The first rifle and its bullet are the app's example, shown on
+    /// Calculate until the hunter has a gun of their own. Not saved.
+    pub example: bool,
 }
 
 impl Data {
@@ -214,47 +245,26 @@ impl Data {
     }
 }
 
-/// The phone menu's sheets.
-#[derive(Clone, Copy, PartialEq)]
+/// The dialogs Settings opens: sheets on a phone.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum MenuSheet {
-    Main,
+    /// The phone's "more": what isn't a tab or a setting. Field mode,
+    /// logging the shot, cards, the shot log and sessions.
+    More,
     Units,
     Language,
-    Theme,
     Country,
     Purpose,
     Sync,
     /// The rifles on the Garmin watch app.
     Watch,
     WhatsNew,
+    About,
     /// How to put the app on the home screen by hand.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Install,
     /// Groups or their shots as CSV.
     GroupsCsv,
-    #[cfg(not(target_arch = "wasm32"))]
-    Updates,
-}
-
-/// What a tap in the phone menu asked for, done once the sheet is drawn.
-enum MenuChoice {
-    Cards,
-    Sessions,
-    ExportWithPhotos,
-    GroupsCsv,
-    Units,
-    Language,
-    Theme,
-    Country,
-    Purpose,
-    Sync,
-    Watch,
-    ShotLog,
-    WhatsNew,
-    Import,
-    Export,
-    Demo,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    Install,
     #[cfg(not(target_arch = "wasm32"))]
     Updates,
 }
@@ -278,8 +288,8 @@ impl PhotoWrite {
 struct Status {
     text: String,
     error: bool,
-    /// A deleted group Undo puts back.
-    undo: Option<Box<DeletedGroup>>,
+    /// What Undo puts back.
+    undo: Option<Undo>,
 }
 
 /// A deleted group, with what went with it.
@@ -323,9 +333,11 @@ pub struct App {
     photo_restore: crate::backup::PhotoRestore,
     cards: CardsPage,
     saved_cards: CardSettings,
+    compare: ComparePage,
+    saved_compare: crate::compare::Settings,
     saved_inputs: Inputs,
     units: UnitPrefs,
-    /// The language chosen in the menu; `None` follows the device.
+    /// The language chosen in Settings; `None` follows the device.
     language: Option<Language>,
     theme: ThemeChoice,
     /// The theme last handed to egui.
@@ -341,17 +353,26 @@ pub struct App {
     sync: Sync,
     watch: crate::watch::WatchSync,
     country: Option<Country>,
-    /// Hunting or target shooting; `None` until the first-run question is
-    /// answered.
+    /// Hunting or target shooting; `None` until the hunter chooses, and
+    /// hunting until then.
     purpose: Option<Purpose>,
-    /// The first-run question has moved on to the hunter's country.
-    asking_country: bool,
     /// The message shown and since when (seconds, egui time).
     status_seen: Option<(String, f64)>,
-    /// The desktop's What's new window is open.
-    whats_new_open: bool,
-    /// The desktop's About window is open.
-    about_open: bool,
+    /// The app was updated and What's new hasn't been opened since.
+    news_unseen: bool,
+    /// The page Settings was opened from, to go back to.
+    before_settings: Page,
+    /// The window is phone-sized, as of the last frame.
+    narrow: bool,
+    /// The command palette (Ctrl/⌘K).
+    palette: palette::Palette,
+    /// A backup was asked for from a page: choose one next frame.
+    import_asked: bool,
+    /// The phone layout has told egui to scroll by dragging.
+    drag_scrolls: bool,
+    /// The example rifle and bullet, shown on Calculate while the hunter
+    /// has no gun.
+    example: Option<(Rifle, Bullet)>,
     /// When Back was asked for with unsaved changes: the dialog is open.
     discard_asked: Option<f64>,
     /// This frame's time (egui's clock).
@@ -399,6 +420,11 @@ impl App {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let compare: crate::compare::Settings = store
+            .setting(crate::compare::SETTINGS)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let group_settings: GroupSettings = store
             .setting(crate::groups::SETTINGS)
             .ok()
@@ -412,9 +438,10 @@ impl App {
         }
         let country = match store.setting::<Option<Country>>(COUNTRY_SETTING) {
             Ok(Some(chosen)) => chosen,
-            _ => sys_locale::get_locale()
-                .as_deref()
-                .and_then(Country::from_locale),
+            _ => Country::guess(
+                sys_locale::get_locale().as_deref(),
+                crate::sensors::time_zone().as_deref(),
+            ),
         };
         let purpose = store.setting::<Purpose>(PURPOSE_SETTING).ok().flatten();
         let language = store
@@ -433,9 +460,13 @@ impl App {
             watch: crate::watch::WatchSync::load(&store),
             country,
             purpose,
-            asking_country: false,
-            whats_new_open: false,
-            about_open: false,
+            news_unseen: false,
+            before_settings: Page::Calculate,
+            narrow: false,
+            drag_scrolls: false,
+            palette: Default::default(),
+            import_asked: false,
+            example: Store::example(),
             discard_asked: None,
             now: 0.0,
             status_seen: None,
@@ -457,6 +488,8 @@ impl App {
             photo_restore: Default::default(),
             cards: CardsPage::new(cards.clone()),
             saved_cards: cards,
+            compare: ComparePage::new(compare.clone()),
+            saved_compare: compare,
             saved_inputs: inputs,
             units,
             language,
@@ -486,32 +519,30 @@ impl App {
                 .unwrap_or(false);
         }
         app.reload();
-        app.mention_update();
-        if app.data.rifles.is_empty() {
-            app.page = Page::Rifles;
-        }
+        app.note_version();
         app
     }
 
-    /// Says once that the app was updated (not on the very first start).
-    fn mention_update(&mut self) {
+    /// Marks What's new after an update (not on the very first start), until
+    /// the hunter has opened it. Nothing pops up.
+    fn note_version(&mut self) {
         let seen: Option<String> = self.store.setting(SEEN_VERSION).ok().flatten();
         if seen.as_deref() == Some(crate::VERSION) {
             return;
         }
         let used_before = seen.is_some() || !self.data.rifles.is_empty();
         if used_before {
-            self.status = Some(Status {
-                text: trf!(
-                    "Updated to version {}. What's new: click the version number (on a phone, \
-                     in the menu).",
-                    crate::VERSION
-                ),
-                error: false,
-                undo: None,
-            });
+            self.news_unseen = true;
+        } else {
+            let _ = self.store.set_setting(SEEN_VERSION, &crate::VERSION);
         }
-        let _ = self.store.set_setting(SEEN_VERSION, &crate::VERSION);
+    }
+
+    /// The hunter has opened What's new.
+    fn news_seen(&mut self) {
+        if std::mem::take(&mut self.news_unseen) {
+            let _ = self.store.set_setting(SEEN_VERSION, &crate::VERSION);
+        }
     }
 
     fn reload(&mut self) {
@@ -540,6 +571,7 @@ impl App {
                 hunting: self.hunting(),
                 region: None,
                 today: self.calculator.inputs.conditions(),
+                example: false,
             })
         })();
         match loaded {
@@ -567,6 +599,9 @@ impl App {
     }
 
     fn report(&mut self, result: Result<String, StoreError>) {
+        // A new message gets its own time on screen, even with the same
+        // words as the last.
+        self.status_seen = None;
         self.status = Some(match result {
             Ok(text) => Status {
                 text,
@@ -650,10 +685,11 @@ impl App {
         let mut first = deleted.remove(0);
         first.with = deleted;
         self.data_changed = true;
+        self.status_seen = None;
         self.status = Some(Status {
             text,
             error: problem.is_some(),
-            undo: Some(Box::new(first)),
+            undo: Some(Undo::Group(Box::new(first))),
         });
         self.reload();
     }
@@ -863,6 +899,36 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        // What a delete takes away, for Undo.
+        let deleted = match &action {
+            Action::DeleteRifle(id) => undo::rifle(&self.data, id),
+            Action::DeleteBullet(id) => undo::bullet(&self.data, id),
+            Action::DeleteScope(id) => undo::scope(&self.data, id),
+            Action::DeleteTarget(id) => undo::target(&self.data, id),
+            Action::DeleteShotgun(id) => undo::shotgun(&self.data, id),
+            Action::DeleteShell(id) => undo::shell(&self.data, id),
+            Action::DeleteShotgunLoad(id) => undo::shotgun_load(&self.data, id),
+            Action::DeleteLoad(id) => undo::rifle_load(&self.data, id),
+            Action::DeleteShot(id) => undo::shot(&self.data, id),
+            Action::DeleteAnalysis(id) => undo::analysis(&self.data, id),
+            Action::Record(change) => {
+                use crate::records::Change;
+                match &**change {
+                    Change::DeleteSession(id) => undo::session(&self.data, id),
+                    Change::DeleteRounds(id) => undo::rounds(&self.data, id),
+                    Change::RetireBarrel(id) => undo::retired_barrel(&self.data, id),
+                    Change::DeleteBarrel(id) => undo::deleted_barrel(&self.data, id),
+                    Change::MarkCleaned(clean) => {
+                        vec![undo::Restore::RemoveClean(clean.id.clone())]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Action::SaveZeroReset(reset) => {
+                vec![undo::Restore::RemoveZeroReset(reset.id.clone())]
+            }
+            _ => Vec::new(),
+        };
         let result = match action {
             Action::Goto(page) => {
                 self.page = page;
@@ -970,10 +1036,31 @@ impl App {
                 self.page = Page::Rifles;
                 return;
             }
+            Action::ShowGun(gun, page) => {
+                self.calculator.set_gun(gun);
+                self.page = page;
+                return;
+            }
             Action::CalculateWith(gun, ammunition) => {
                 self.calculator.inputs.rifle_id = Some(gun);
                 self.calculator.inputs.bullet_id = Some(ammunition);
                 self.page = Page::Calculate;
+                return;
+            }
+            Action::CalculateWithBarrel(gun, shell, barrel) => {
+                self.calculator.set_gun(gun);
+                self.calculator.inputs.bullet_id = Some(shell);
+                self.calculator.inputs.barrel = barrel;
+                self.page = Page::Calculate;
+                return;
+            }
+            Action::CompareLoads => {
+                let inputs = &self.calculator.inputs;
+                if let Some(gun) = inputs.rifle_id.clone()
+                    && self.compare.open_for_gun(&self.data, &gun, inputs)
+                {
+                    self.page = Page::Compare;
+                }
                 return;
             }
             Action::LogShot(mut shot) => {
@@ -994,12 +1081,35 @@ impl App {
                 self.shot_log.deleted(&id);
                 tr("Shot deleted").to_owned()
             }),
-            Action::LoadDemo => self.store.load_demo().and_then(|report| {
-                crate::groups::demo::load(&self.store)?;
-                crate::rifle_history::load_demo(&self.store)?;
-                self.page = Page::Calculate;
-                Ok(trf!("Demo data: {}", import::summary(&report)))
-            }),
+            Action::LoadDemo => {
+                // No message when it works: Calculate opens with a demo rifle.
+                let loaded = self.store.load_demo().and_then(|_| {
+                    crate::groups::demo::load(&self.store)?;
+                    crate::rifle_history::load_demo(&self.store)
+                });
+                match loaded {
+                    Ok(()) => {
+                        self.page = Page::Calculate;
+                        self.data_changed = true;
+                        self.status = None;
+                    }
+                    Err(error) => self.report(Err(error)),
+                }
+                self.reload();
+                return;
+            }
+            Action::ImportBackup => {
+                self.import_asked = true;
+                return;
+            }
+            Action::OpenSync => {
+                self.open_sync();
+                return;
+            }
+            Action::ChooseCountry => {
+                self.menu = Some(MenuSheet::Country);
+                return;
+            }
             Action::DeleteLoad(id) => self.store.delete_rifle_load(&id).map(|()| {
                 self.rifles.forget_load_draft();
                 tr("Using the bullet's own data again").to_owned()
@@ -1084,7 +1194,20 @@ impl App {
             }
         };
         self.data_changed |= result.is_ok();
+        let restorable = result.is_ok() && !deleted.is_empty();
+        // An Undo still on offer isn't lost to the next delete: this one
+        // is undone first, then that.
+        let mut records = deleted;
+        if restorable
+            && let Some(Undo::Records(earlier)) =
+                self.status.as_mut().and_then(|status| status.undo.take())
+        {
+            records.extend(earlier);
+        }
         self.report(result);
+        if restorable && let Some(status) = &mut self.status {
+            status.undo = Some(Undo::Records(records));
+        }
         self.reload();
     }
 
@@ -1336,6 +1459,13 @@ impl App {
                 Err(error) => self.report(Err(error)),
             }
         }
+        let compare = &self.compare.settings;
+        if *compare != self.saved_compare && !dragging {
+            match self.store.set_setting(crate::compare::SETTINGS, compare) {
+                Ok(()) => self.saved_compare = compare.clone(),
+                Err(error) => self.report(Err(error)),
+            }
+        }
         let cards = &self.cards.settings;
         if *cards != self.saved_cards && !dragging {
             match self.store.set_setting(CARD_SETTINGS, cards) {
@@ -1353,16 +1483,31 @@ impl eframe::App for App {
         self.units.install(context);
         mobile::apply_style(context);
         let narrow = mobile::is_narrow(context);
+        self.narrow = narrow;
         self.now = context.input(|input| input.time);
         #[cfg(target_arch = "wasm32")]
         for _ in 0..crate::web::take_backs() {
             self.back();
         }
+        if std::mem::take(&mut self.import_asked) {
+            self.import(context);
+        }
+        // Before the pages, so its keys are its own.
+        self.palette(context);
         if narrow {
-            self.phone_header(ui);
-            self.tab_bar(ui);
+            let calculate = self.page == Page::Calculate;
+            // The table or the trajectory on a phone turned on its side
+            // has the whole screen.
+            let full_screen = calculate && self.calculator.is_full_screen();
+            // Field mode takes the header's room for the hold.
+            if !full_screen && !(calculate && self.calculator.in_field_mode()) {
+                self.phone_header(ui);
+            }
+            if !full_screen {
+                self.tab_bar(ui);
+            }
         } else {
-            self.desktop_header(ui);
+            self.sidebar(ui);
         }
         self.status_bar(ui);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1373,13 +1518,24 @@ impl eframe::App for App {
             self.updates.notice(ui);
         }
 
+        self.calculator.covered = self.menu.is_some()
+            || self.import.is_some()
+            || self.sync.window_open
+            || self.sync.dialog_open()
+            || self.sync.offered.is_some()
+            || self.discard_asked.is_some()
+            || self.palette.is_open();
         self.data.region = self.calculator.inputs.region.clone();
         self.data.today = self.calculator.inputs.conditions();
         let photos = self.photo_store(context);
         self.take_dropped_files(context);
         self.collect_photo_writes();
         let actions = match self.page {
-            Page::Calculate => self.calculator.show(ui, &self.data),
+            Page::Calculate => self.calculate(ui),
+            Page::Settings => {
+                self.settings_page(ui);
+                Vec::new()
+            }
             Page::Groups => self.groups.show_with_tools(ui, &self.data, photos.as_ref()),
             Page::Sessions => self.sessions.show(ui, &self.data),
             Page::Rifles => self.rifles.show(ui, &self.data),
@@ -1389,9 +1545,33 @@ impl eframe::App for App {
                 let place = self.calculator.inputs.place.as_ref();
                 self.shot_log.show(ui, &self.data, place)
             }
+            Page::Compare => {
+                let actions = self.compare.show(ui, &self.data, &self.calculator.inputs);
+                // A comparison deleted there can be put back.
+                if let Some((index, saved)) = self.compare.deleted.take() {
+                    self.status_seen = None;
+                    self.status = Some(Status {
+                        text: tr("Comparison deleted").to_owned(),
+                        error: false,
+                        undo: Some(Undo::Comparison(index, Box::new(saved))),
+                    });
+                }
+                actions
+            }
             Page::Cards => {
                 let subject = self.calculator.card_subject(&self.data);
-                self.cards.show(ui, subject, self.data.hunting)
+                let before = self.cards.settings.clone();
+                let actions = self.cards.show(ui, subject, self.data.hunting);
+                // A stand or a design deleted there can be put back.
+                if let Some((text, undo)) = undo::card_delete(&before, &self.cards.settings) {
+                    self.status_seen = None;
+                    self.status = Some(Status {
+                        text,
+                        error: false,
+                        undo: Some(undo),
+                    });
+                }
+                actions
             }
         };
         for action in actions {
@@ -1412,13 +1592,35 @@ impl eframe::App for App {
         #[cfg(target_arch = "wasm32")]
         self.collect_picked_file();
         self.import_window(context);
-        self.welcome(context);
         self.discard_dialog(context);
         self.persist_inputs(context);
         self.run_sync(context);
         self.run_watch(context);
         #[cfg(target_arch = "wasm32")]
         crate::web::navigation(context, self.depth(context), self.unsaved());
+        // Last, once everything is painted.
+        theme::redden_frame(context);
+    }
+
+    /// In the phone layout lists and tables are scrolled by dragging them,
+    /// up, down and sideways, as on any phone. egui only lets a drag scroll
+    /// once it has seen a touch, which is too late for the first swipe and
+    /// never comes with a mouse in a narrow window. So the first time the
+    /// layout is a phone's, it is told there is a touch screen: an ended
+    /// touch that touches nothing.
+    fn raw_input_hook(&mut self, context: &egui::Context, raw_input: &mut egui::RawInput) {
+        let size = raw_input
+            .screen_rect
+            .map_or_else(|| context.content_rect().size(), |screen| screen.size());
+        if mobile::is_narrow_size(size) && !std::mem::replace(&mut self.drag_scrolls, true) {
+            raw_input.events.push(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(u64::MAX),
+                id: egui::TouchId(0),
+                phase: egui::TouchPhase::Cancel,
+                pos: egui::Pos2::ZERO,
+                force: None,
+            });
+        }
     }
 }
 
@@ -1439,16 +1641,18 @@ impl App {
                 Page::Rifles => self.rifles.depth(),
                 Page::Bullets => self.bullets.depth(),
                 Page::Targets => self.targets.depth(),
-                // Over Calculate, from the menu.
+                // Over Calculate, where Back goes.
                 Page::Cards => 1,
-                // Over Calculate, where its ‹ link goes.
+                Page::Compare => 1 + self.compare.depth(),
                 Page::ShotLog => 1 + self.shot_log.depth(),
-                // Over Calculate, from the menu.
+                // Over Groups.
                 Page::Sessions => 1 + self.sessions.depth(),
+                // Over the page it was opened from.
+                Page::Settings => 1,
             }
     }
 
-    /// Back one view: an open dialog or the menu first. Asks first when
+    /// Back one view: an open dialog or sheet first. Asks first when
     /// that would drop unsaved changes.
     fn back(&mut self) {
         if self.discard_asked.is_some() {
@@ -1471,7 +1675,7 @@ impl App {
             Page::Targets => self.targets.unsaved(&self.data),
             Page::ShotLog => self.shot_log.unsaved(&self.data),
             Page::Sessions => self.sessions.unsaved(&self.data),
-            Page::Calculate | Page::Cards => false,
+            Page::Calculate | Page::Cards | Page::Compare | Page::Settings => false,
         };
         if unsaved {
             self.discard_asked = Some(self.now);
@@ -1488,11 +1692,68 @@ impl App {
             Page::Bullets => self.bullets.back(),
             Page::Targets => self.targets.back(),
             Page::Cards => self.page = Page::Calculate,
+            Page::Compare if self.compare.depth() > 0 => self.compare.back(),
+            Page::Compare => self.page = Page::Calculate,
             Page::ShotLog if self.shot_log.depth() > 0 => self.shot_log.back(),
             Page::ShotLog => self.page = Page::Calculate,
             Page::Sessions if self.sessions.depth() > 0 => self.sessions.back(),
-            Page::Sessions => self.page = Page::Calculate,
+            Page::Sessions => self.page = Page::Groups,
+            Page::Settings => self.page = self.before_settings,
         }
+    }
+
+    /// Opens Settings, or closes it again from there.
+    fn toggle_settings(&mut self) {
+        if self.page == Page::Settings {
+            self.page = self.before_settings;
+        } else {
+            self.before_settings = self.page;
+            self.page = Page::Settings;
+        }
+    }
+
+    /// Opens the sync settings: a sheet on a phone, a window otherwise.
+    fn open_sync(&mut self) {
+        if self.narrow {
+            self.menu = Some(MenuSheet::Sync);
+        } else {
+            self.sync.window_open = true;
+        }
+    }
+
+    /// Calculate, with the example rifle while the hunter has no gun of
+    /// their own. The example is only shown: nothing it asks to save is.
+    fn calculate(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        let example = self.data.rifles.is_empty() && self.data.shotguns.is_empty();
+        let Some((mut rifle, bullet)) = self.example.clone().filter(|_| example) else {
+            let mut actions = self.calculator.show(ui, &self.data);
+            if std::mem::take(&mut self.calculator.compare_asked) {
+                actions.push(Action::CompareLoads);
+            }
+            return actions;
+        };
+        rifle.name = tr("Example rifle").to_owned();
+        let own_bullets = self.data.bullets.len();
+        self.data.rifles.push(rifle);
+        self.data.bullets.push(bullet);
+        self.data.example = true;
+        let mut actions = self.calculator.show(ui, &self.data);
+        self.calculator.compare_asked = false;
+        self.data.example = false;
+        self.data.rifles.clear();
+        self.data.bullets.truncate(own_bullets);
+        actions.retain(|action| {
+            !matches!(
+                action,
+                Action::SaveTable(_)
+                    | Action::SaveRifle(_)
+                    | Action::SaveLoad(_)
+                    | Action::LogShot(_)
+                    | Action::Record(_)
+                    | Action::EditLoad(..)
+            )
+        });
+        actions
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1564,64 +1825,22 @@ impl App {
             Some(sync::Event::Merged(report)) => {
                 self.reload();
                 let changes = report.added + report.updated + report.deleted;
-                self.report(Ok(if changes == 1 {
-                    tr("Synced: 1 change from your other devices").to_owned()
-                } else {
-                    trf!("Synced: {} changes from your other devices", changes)
-                }));
+                // An Undo on offer stays: it matters more than the news.
+                let undo_offered = self
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| status.undo.is_some());
+                if !undo_offered {
+                    self.report(Ok(if changes == 1 {
+                        tr("Synced: 1 change from your other devices").to_owned()
+                    } else {
+                        trf!("Synced: {} changes from your other devices", changes)
+                    }));
+                }
             }
             Some(sync::Event::Stopped(message)) => self.report(Ok(message)),
             None => {}
         }
-        let mut open = self.whats_new_open;
-        egui::Window::new(tr("What's new"))
-            .id(egui::Id::unique("whats-new"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_size([520.0, 560.0])
-            .show(context, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, crate::changelog::show);
-            });
-        self.whats_new_open = open;
-        let mut open = self.about_open;
-        egui::Window::new(tr("About"))
-            .id(egui::Id::unique("about"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .show(context, |ui| {
-                ui.label(RichText::new(crate::APP_NAME).strong().size(16.0));
-                ui.label(if crate::COMMIT.is_empty() {
-                    trf!("Version {}", crate::VERSION)
-                } else {
-                    trf!("Version {} ({})", crate::VERSION, crate::COMMIT)
-                });
-                ui.add_space(4.0);
-                ui.label(tr("Free software under the MIT or Apache-2.0 licence."));
-                egui::CollapsingHeader::new(tr("Catalog data attribution")).show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            ui.label(ballistics_store::catalog::CHAMBERSIM_DATA_NOTICE);
-                            ui.hyperlink_to(
-                                "ChamberSim Reloaded project database",
-                                "https://github.com/Schildkroet/ChamberSim-Reloaded",
-                            );
-                            ui.hyperlink_to(
-                                "CC BY-SA 4.0",
-                                "https://creativecommons.org/licenses/by-sa/4.0/",
-                            );
-                        });
-                });
-                ui.weak(tr(
-                    "Your rifles, bullets, targets and shot log stay on this device, and on \
-                     your other devices if you sync them.",
-                ));
-            });
-        self.about_open = open;
         let mut open = self.sync.window_open;
         egui::Window::new(tr("Sync"))
             .id(egui::Id::unique("sync"))
@@ -1629,294 +1848,15 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
-            // Under the Sync button, where it stays when its content changes.
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 60.0))
+            // Beside the sidebar's sync row, where it stays when its content
+            // changes.
+            .anchor(
+                egui::Align2::LEFT_BOTTOM,
+                egui::vec2(navigation::width(context) + 12.0, -12.0),
+            )
             .show(context, |ui| self.sync.panel(ui, &self.store));
         self.sync.window_open = open;
         self.sync.offer_window(context, &self.store);
-    }
-
-    fn desktop_header(&mut self, ui: &mut egui::Ui) {
-        let context = &ui.ctx().clone();
-        let palette = theme::palette(context);
-        let header = egui::Frame::new()
-            .fill(palette.chrome)
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .stroke(theme::hairline(palette.stroke));
-        egui::Panel::top("navigation").frame(header).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if brand(ui) {
-                    self.whats_new_open = !self.whats_new_open;
-                }
-                ui.add_space(28.0);
-                for (page, label) in [
-                    (Page::Calculate, tr("Calculate")),
-                    (Page::Groups, tr("Groups")),
-                    (Page::Rifles, tr("Guns")),
-                    (Page::Bullets, tr("Ammunition")),
-                    (Page::Targets, tr("Targets")),
-                    (Page::Cards, tr("Cards")),
-                ] {
-                    ui.selectable_value(&mut self.page, page, RichText::new(label).size(15.0));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.desktop_menu(ui, context);
-                    let now = context.input(|input| input.time);
-                    // The font has no dot, so paint one in a slot of its own
-                    // before the status.
-                    let galley = ui.painter().layout_no_wrap(
-                        self.sync.short_status().to_owned(),
-                        egui::FontId::proportional(12.0),
-                        egui::Color32::PLACEHOLDER,
-                    );
-                    let dot = 14.0;
-                    let (rect, sync) = ui.allocate_exact_size(
-                        egui::vec2(dot + galley.size().x, galley.size().y.max(20.0)),
-                        egui::Sense::click(),
-                    );
-                    let colour = if sync.hovered() {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    };
-                    ui.painter().circle_filled(
-                        rect.left_center() + egui::vec2(4.0, 0.0),
-                        4.0,
-                        self.sync.colour(palette),
-                    );
-                    ui.painter().galley(
-                        egui::pos2(rect.left() + dot, rect.center().y - galley.size().y / 2.0),
-                        galley,
-                        colour,
-                    );
-                    let sync = sync
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(self.sync.status(now));
-                    if sync.clicked() {
-                        self.sync.window_open = !self.sync.window_open;
-                    }
-                    if let Some(country) = self.rules_country() {
-                        let height = 13.0;
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(crate::flags::width(country, height), height),
-                            egui::Sense::hover(),
-                        );
-                        crate::flags::paint(ui.painter(), rect.left_center(), country, height);
-                        response.on_hover_text(trf!(
-                            "{} hunting rules: legal ammunition, seasons and shooting light",
-                            i18n::country_adjective(country)
-                        ));
-                    }
-                });
-            });
-        });
-    }
-
-    /// The desktop's one menu: settings, backups and about.
-    fn desktop_menu(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
-        let mut sync = false;
-        let mut import = false;
-        let mut export = false;
-        let mut export_photos = false;
-        let mut demo = false;
-        ui.menu_button(RichText::new("•••").size(14.0), |ui| {
-            ui.set_min_width(230.0);
-            if ui
-                .button(tr("Shot log"))
-                .on_hover_text(tr("The shots you logged from Calculate"))
-                .clicked()
-            {
-                self.page = Page::ShotLog;
-                ui.close();
-            }
-            if ui
-                .button(tr("Sessions"))
-                .on_hover_text(tr("Days at the range, with their weather and groups"))
-                .clicked()
-            {
-                self.page = Page::Sessions;
-                ui.close();
-            }
-            ui.separator();
-            // Choices open a sheet: submenus would have no room to open at
-            // the window's right edge and would cover this menu instead.
-            let purpose = self.purpose.unwrap_or(Purpose::Hunting).name();
-            let language = self.language.map_or(tr("System"), Language::own_name);
-            let mut rows = vec![
-                (tr("Units…").to_owned(), MenuSheet::Units),
-                (trf!("Language: {}…", language), MenuSheet::Language),
-                (trf!("Theme: {}…", self.theme.name()), MenuSheet::Theme),
-                (trf!("Use for: {}…", purpose), MenuSheet::Purpose),
-            ];
-            if self.hunting() {
-                let country = self.country.map_or(tr("none"), i18n::country_name);
-                rows.push((trf!("Hunting rules: {}…", country), MenuSheet::Country));
-            }
-            for (label, sheet) in rows {
-                if ui.button(label).clicked() {
-                    self.menu = Some(sheet);
-                    ui.close();
-                }
-            }
-            let now = ui.ctx().input(|input| input.time);
-            if ui
-                .button(tr("Sync…"))
-                .on_hover_text(self.sync.status(now))
-                .clicked()
-            {
-                sync = true;
-                ui.close();
-            }
-            if ui
-                .button(tr("Garmin watch…"))
-                .on_hover_text(tr("Every rifle and load on a Garmin watch"))
-                .clicked()
-            {
-                self.menu = Some(MenuSheet::Watch);
-                ui.close();
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if ui.button(tr("Updates…")).clicked() {
-                self.menu = Some(MenuSheet::Updates);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(tr("Import backup…"))
-                .on_hover_text(tr(
-                    "From this app or Strelok Pro; merged into this device's data",
-                ))
-                .clicked()
-            {
-                import = true;
-                ui.close();
-            }
-            if ui
-                .button(tr("Export backup"))
-                .on_hover_text(tr(
-                    "Your rifles, bullets, scopes, targets and shot log, as JSON",
-                ))
-                .clicked()
-            {
-                export = true;
-                ui.close();
-            }
-            if ui
-                .button(tr("Export backup with photos"))
-                .on_hover_text(tr(
-                    "The backup and the photos your groups are marked on, as one ZIP file",
-                ))
-                .clicked()
-            {
-                export_photos = true;
-                ui.close();
-            }
-            if ui
-                .button(tr("Groups as CSV…"))
-                .on_hover_text(tr("For a spreadsheet: one row per group, or per shot"))
-                .clicked()
-            {
-                self.menu = Some(MenuSheet::GroupsCsv);
-                ui.close();
-            }
-            if ui
-                .button(tr("Load demo data"))
-                .on_hover_text(tr(
-                    "Three rifles with bullets, a scope, a target and groups",
-                ))
-                .clicked()
-            {
-                demo = true;
-                ui.close();
-            }
-            ui.separator();
-            if ui.button(tr("What's new")).clicked() {
-                self.whats_new_open = true;
-                ui.close();
-            }
-            if ui.button(tr("About")).clicked() {
-                self.about_open = true;
-                ui.close();
-            }
-        })
-        .response
-        .on_hover_text(tr("Menu"));
-        if sync {
-            self.sync.window_open = true;
-        }
-        if import {
-            self.import(context);
-        }
-        if export {
-            self.export();
-        }
-        if export_photos {
-            self.export_with_photos(context);
-        }
-        if demo {
-            self.apply(Action::LoadDemo);
-        }
-    }
-
-    /// Asks once what the app is for, and a hunter where they hunt.
-    fn welcome(&mut self, context: &egui::Context) {
-        if self.purpose.is_some() && !self.asking_country {
-            return;
-        }
-        let mut chosen_purpose = None;
-        let mut chosen_country = None;
-        let width = (context.content_rect().width() - 48.0).min(440.0);
-        let modal = egui::Modal::new(egui::Id::unique("welcome")).show(context, |ui| {
-            ui.set_width(width);
-            if self.asking_country {
-                ui.heading(tr("Where do you hunt?"));
-                ui.label(tr(
-                    "For the legal ammunition, the seasons and the shooting light. You can \
-                     change it later in the menu.",
-                ));
-                ui.add_space(8.0);
-                for country in Country::ALL.map(Some).into_iter().chain([None]) {
-                    let (title, detail) = match country {
-                        Some(country) => (i18n::country_name(country), country.rules().law),
-                        None => (
-                            tr("Elsewhere"),
-                            tr("No legal checks, just the ethical limits"),
-                        ),
-                    };
-                    let row = mobile::list_row(ui, title, detail, self.country == country);
-                    if let Some(country) = country {
-                        flag_in_row(ui, &row, country);
-                    }
-                    if row.clicked() {
-                        chosen_country = Some(country);
-                    }
-                }
-            } else {
-                ui.heading(trf!("Welcome to {}", crate::APP_NAME));
-                ui.label(tr(
-                    "What will you use it for? You can change it later in the menu.",
-                ));
-                ui.add_space(8.0);
-                for purpose in [Purpose::Hunting, Purpose::Shooting] {
-                    if mobile::list_row(ui, purpose.name(), purpose.detail(), false).clicked() {
-                        chosen_purpose = Some(purpose);
-                    }
-                }
-            }
-        });
-        if let Some(purpose) = chosen_purpose {
-            self.set_purpose(purpose);
-            self.asking_country = purpose == Purpose::Hunting;
-        } else if let Some(country) = chosen_country {
-            self.set_country(country);
-            self.asking_country = false;
-        } else if modal.should_close() {
-            // Closed without an answer: hunting, with the rules as they were.
-            if self.purpose.is_none() {
-                self.set_purpose(Purpose::Hunting);
-            }
-            self.asking_country = false;
-        }
     }
 
     fn set_country(&mut self, country: Option<Country>) {
@@ -2069,334 +2009,21 @@ impl App {
                     });
                 });
             }
-            if undo && let Some(deleted) = self.status.take().and_then(|status| status.undo) {
-                self.undo_delete(*deleted);
+            if undo && let Some(undo) = self.status.take().and_then(|status| status.undo) {
+                self.undo(undo);
             } else if dismiss {
                 self.status = None;
             }
         }
     }
 
-    /// The phone's header: the logo and the menu button.
-    fn phone_header(&mut self, ui: &mut egui::Ui) {
-        let palette = theme::palette(ui.ctx());
-        let header = egui::Frame::new()
-            .fill(palette.chrome)
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .stroke(theme::hairline(palette.stroke));
-        egui::Panel::top("phone-header")
-            .frame(header)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Image::new(theme::icon()).fit_to_exact_size(egui::vec2(30.0, 30.0)),
-                    );
-                    ui.add(
-                        egui::Image::new(theme::wordmark(palette))
-                            .fit_to_exact_size(egui::vec2(32.0, 18.0)),
-                    );
-                    ui.label(
-                        RichText::new(format!("v{}", crate::VERSION))
-                            .small()
-                            .color(palette.text_muted),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let menu = ui.add(
-                            egui::Button::new(RichText::new("•••").color(palette.text))
-                                .min_size(egui::vec2(mobile::TOUCH, mobile::TOUCH)),
-                        );
-                        if menu.on_hover_text(tr("Menu")).clicked() {
-                            self.menu = Some(MenuSheet::Main);
-                        }
-                    });
-                });
-            });
-    }
-
-    /// The phone's tab bar: one tab per page.
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        let palette = theme::palette(ui.ctx());
-        let frame = egui::Frame::new()
-            .fill(palette.chrome)
-            .inner_margin(egui::Margin {
-                left: 4,
-                right: 4,
-                top: 4,
-                bottom: 10,
-            })
-            .stroke(theme::hairline(palette.stroke));
-        let height = 54.0
-            + frame.total_margin().sum().y
-            + ui.visuals().widgets.noninteractive.bg_stroke.width.round();
-        let panel = egui::Panel::bottom("tabs").frame(frame).exact_size(height);
-        panel.show(ui, |ui| {
-            let tabs = [
-                (Page::Calculate, tr("Calculate")),
-                (Page::Groups, tr("Groups")),
-                (Page::Rifles, tr("Guns")),
-                (Page::Bullets, tr("Ammunition")),
-                (Page::Targets, tr("Targets")),
-            ];
-            let width = ui.available_width() / tabs.len() as f32;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (page, label) in tabs {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::click());
-                    let colour = if self.page == page {
-                        palette.accent
-                    } else {
-                        palette.text_muted
-                    };
-                    tab_icon(
-                        ui.painter(),
-                        rect.center() - egui::vec2(0.0, 9.0),
-                        page,
-                        colour,
-                    );
-                    ui.painter().text(
-                        rect.center() + egui::vec2(0.0, 15.0),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(12.0),
-                        colour,
-                    );
-                    if response.clicked() {
-                        self.page = page;
-                    }
-                }
-            });
-        });
-    }
-
-    /// The phone menu: units, backups and what version this is.
+    /// The dialogs Settings opens.
     fn menu_sheet(&mut self, context: &egui::Context) {
         let Some(sheet) = self.menu else {
             return;
         };
         match sheet {
-            MenuSheet::Main => {
-                let shots = self.data.shots.len();
-                let shown = mobile::sheet(context, "menu", tr("Menu"), |ui| {
-                    let mut choice = None;
-                    let logged = match shots {
-                        0 => tr("Log shots from Calculate").to_owned(),
-                        1 => tr("1 shot").to_owned(),
-                        count => trf!("{} shots", count),
-                    };
-                    if mobile::list_row(ui, tr("Shot log"), &logged, false).clicked() {
-                        choice = Some(MenuChoice::ShotLog);
-                    }
-                    let sessions = match self.data.groups.sessions.len() {
-                        0 => tr("Days at the range, with their weather").to_owned(),
-                        1 => tr("1 session").to_owned(),
-                        count => trf!("{} sessions", count),
-                    };
-                    if mobile::list_row(ui, tr("Sessions"), &sessions, false).clicked() {
-                        choice = Some(MenuChoice::Sessions);
-                    }
-                    if mobile::list_row(ui, tr("Cards"), tr("Range cards to print"), false)
-                        .clicked()
-                    {
-                        choice = Some(MenuChoice::Cards);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Units"),
-                        tr("Metric or imperial, per quantity"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::Units);
-                    }
-                    let language = self.language.map_or(tr("System"), Language::own_name);
-                    if mobile::list_row(ui, tr("Language"), language, false).clicked() {
-                        choice = Some(MenuChoice::Language);
-                    }
-                    if mobile::list_row(ui, tr("Theme"), self.theme.name(), false).clicked() {
-                        choice = Some(MenuChoice::Theme);
-                    }
-                    let purpose = self.purpose.unwrap_or(Purpose::Hunting);
-                    if mobile::list_row(ui, tr("Use for"), purpose.name(), false).clicked() {
-                        choice = Some(MenuChoice::Purpose);
-                    }
-                    if self.hunting() {
-                        let row = mobile::list_row(
-                            ui,
-                            tr("Hunting rules"),
-                            self.country
-                                .map_or(tr("None: no legal checks"), i18n::country_name),
-                            false,
-                        );
-                        if let Some(country) = self.country {
-                            flag_in_row(ui, &row, country);
-                        }
-                        if row.clicked() {
-                            choice = Some(MenuChoice::Country);
-                        }
-                    }
-                    let status = self.sync.status(ui.ctx().input(|input| input.time));
-                    if mobile::list_row(ui, tr("Sync"), &status, false).clicked() {
-                        choice = Some(MenuChoice::Sync);
-                    }
-                    if mobile::list_row(ui, tr("Garmin watch"), self.watch.short_status(), false)
-                        .clicked()
-                    {
-                        choice = Some(MenuChoice::Watch);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if mobile::list_row(
-                        ui,
-                        tr("Updates"),
-                        if self.check_updates {
-                            tr("Checked when the app starts")
-                        } else {
-                            tr("Off")
-                        },
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::Updates);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Import backup…"),
-                        tr("From this app or Strelok Pro"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::Import);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Export backup"),
-                        tr("Your rifles, bullets, scopes, targets and shots"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::Export);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Export backup with photos"),
-                        tr("The backup and your groups' photos, as one ZIP"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::ExportWithPhotos);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Groups as CSV"),
-                        tr("For a spreadsheet: per group or per shot"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::GroupsCsv);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("Load demo data"),
-                        tr("Three rifles with bullets, a scope, a target and groups"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::Demo);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    if crate::web::install_state() != crate::web::Install::Installed
-                        && mobile::list_row(
-                            ui,
-                            tr("Install on home screen"),
-                            tr("Opens like an app and works offline"),
-                            false,
-                        )
-                        .clicked()
-                    {
-                        choice = Some(MenuChoice::Install);
-                    }
-                    if mobile::list_row(
-                        ui,
-                        tr("What's new"),
-                        &trf!("Version {} and earlier", crate::VERSION),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        choice = Some(MenuChoice::WhatsNew);
-                    }
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(crate::APP_NAME).strong());
-                    let version = if crate::COMMIT.is_empty() {
-                        trf!("Version {}", crate::VERSION)
-                    } else {
-                        trf!("Version {} ({})", crate::VERSION, crate::COMMIT)
-                    };
-                    ui.weak(version);
-                    choice
-                });
-                if shown.closed {
-                    self.menu = None;
-                }
-                match shown.inner {
-                    Some(MenuChoice::Units) => self.menu = Some(MenuSheet::Units),
-                    Some(MenuChoice::Language) => self.menu = Some(MenuSheet::Language),
-                    Some(MenuChoice::Theme) => self.menu = Some(MenuSheet::Theme),
-                    Some(MenuChoice::Country) => self.menu = Some(MenuSheet::Country),
-                    Some(MenuChoice::Purpose) => self.menu = Some(MenuSheet::Purpose),
-                    Some(MenuChoice::Sync) => self.menu = Some(MenuSheet::Sync),
-                    Some(MenuChoice::Watch) => self.menu = Some(MenuSheet::Watch),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    Some(MenuChoice::Updates) => self.menu = Some(MenuSheet::Updates),
-                    Some(MenuChoice::WhatsNew) => self.menu = Some(MenuSheet::WhatsNew),
-                    Some(MenuChoice::ShotLog) => {
-                        self.menu = None;
-                        self.page = Page::ShotLog;
-                    }
-                    Some(MenuChoice::Cards) => {
-                        self.menu = None;
-                        self.page = Page::Cards;
-                    }
-                    Some(MenuChoice::Sessions) => {
-                        self.menu = None;
-                        self.page = Page::Sessions;
-                    }
-                    Some(MenuChoice::ExportWithPhotos) => {
-                        self.menu = None;
-                        self.export_with_photos(context);
-                    }
-                    Some(MenuChoice::GroupsCsv) => self.menu = Some(MenuSheet::GroupsCsv),
-                    Some(MenuChoice::Import) => {
-                        self.menu = None;
-                        self.import(context);
-                    }
-                    Some(MenuChoice::Demo) => {
-                        self.menu = None;
-                        self.apply(Action::LoadDemo);
-                    }
-                    Some(MenuChoice::Export) => {
-                        self.menu = None;
-                        self.export();
-                    }
-                    Some(MenuChoice::Install) => {
-                        #[cfg(target_arch = "wasm32")]
-                        if crate::web::install_state() == crate::web::Install::Prompt {
-                            crate::web::prompt_install();
-                            self.menu = None;
-                            return;
-                        }
-                        self.menu = Some(MenuSheet::Install);
-                    }
-                    None => {}
-                }
-            }
+            MenuSheet::More => self.more_sheet(context),
             MenuSheet::GroupsCsv => self.groups_csv_sheet(context),
             MenuSheet::Install => {
                 let shown = mobile::sheet(context, "install", tr("Install on home screen"), |ui| {
@@ -2524,7 +2151,14 @@ impl App {
                     self.menu = None;
                 }
             }
+            MenuSheet::About => {
+                let shown = mobile::sheet(context, "about", tr("About"), settings::about);
+                if shown.closed {
+                    self.menu = None;
+                }
+            }
             MenuSheet::WhatsNew => {
+                self.news_seen();
                 let shown = mobile::sheet(
                     context,
                     "whats-new",
@@ -2574,26 +2208,6 @@ impl App {
                     self.menu = None;
                 }
             }
-            MenuSheet::Theme => {
-                let current = self.theme;
-                let shown = mobile::sheet(context, "theme", tr("Theme"), |ui| {
-                    let mut chosen = None;
-                    for choice in ThemeChoice::ALL {
-                        if mobile::list_row(ui, choice.name(), choice.detail(), current == choice)
-                            .clicked()
-                        {
-                            chosen = Some(choice);
-                        }
-                    }
-                    chosen
-                });
-                if let Some(choice) = shown.inner {
-                    self.set_theme(context, choice);
-                    self.menu = None;
-                } else if shown.closed {
-                    self.menu = None;
-                }
-            }
         }
     }
 }
@@ -2621,147 +2235,24 @@ fn country_choice(country: Option<Country>) -> (&'static str, &'static str) {
     }
 }
 
-/// A tab's icon, drawn in a 24-point box around `center`.
-fn tab_icon(painter: &egui::Painter, center: egui::Pos2, page: Page, colour: egui::Color32) {
-    let stroke = egui::Stroke::new(1.8_f32, colour);
-    let at = |x: f32, y: f32| center + egui::vec2(x - 12.0, y - 12.0);
-    let line = |points: &[(f32, f32)]| {
-        egui::Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect(), stroke)
-    };
-    match page {
-        Page::Calculate => {
-            painter.circle_stroke(center, 8.0, stroke);
-            for points in [
-                [(12.0, 2.0), (12.0, 8.0)],
-                [(12.0, 16.0), (12.0, 22.0)],
-                [(2.0, 12.0), (8.0, 12.0)],
-                [(16.0, 12.0), (22.0, 12.0)],
-            ] {
-                painter.add(line(&points));
-            }
-        }
-        Page::Rifles => {
-            painter.add(line(&[
-                (2.0, 14.0),
-                (15.0, 14.0),
-                (18.0, 11.0),
-                (22.0, 11.0),
-            ]));
-            painter.add(line(&[(5.0, 14.0), (4.0, 19.0), (8.0, 19.0), (9.0, 14.0)]));
-            painter.add(line(&[(10.0, 11.0), (14.0, 11.0)]));
-        }
-        Page::Bullets => {
-            painter.add(line(&[
-                (9.0, 21.0),
-                (9.0, 9.0),
-                (10.5, 5.0),
-                (12.0, 2.0),
-                (13.5, 5.0),
-                (15.0, 9.0),
-                (15.0, 21.0),
-                (9.0, 21.0),
-            ]));
-            painter.add(line(&[(9.0, 15.0), (15.0, 15.0)]));
-        }
-        Page::Targets => {
-            painter.circle_stroke(center, 9.0, stroke);
-            painter.circle_stroke(center, 5.0, stroke);
-            painter.circle_filled(center, 1.5, colour);
-        }
-        Page::Groups => {
-            // A sheet of paper with a group of holes on it.
-            painter.add(line(&[
-                (4.0, 3.0),
-                (20.0, 3.0),
-                (20.0, 21.0),
-                (4.0, 21.0),
-                (4.0, 3.0),
-            ]));
-            for (x, y) in [(9.5, 10.0), (13.5, 8.5), (14.5, 13.5), (10.0, 15.0)] {
-                painter.circle_filled(at(x, y), 1.7, colour);
-            }
-        }
-        Page::Cards => {
-            // A card with a table's lines.
-            painter.add(line(&[
-                (4.0, 5.0),
-                (20.0, 5.0),
-                (20.0, 19.0),
-                (4.0, 19.0),
-                (4.0, 5.0),
-            ]));
-            for y in [9.5, 14.0] {
-                painter.add(line(&[(7.0, y), (17.0, y)]));
-            }
-            painter.add(line(&[(10.0, 7.5), (10.0, 17.0)]));
-        }
-        // Not a tab.
-        Page::ShotLog | Page::Sessions => {}
-    }
-}
-
-/// The logo in the header: icon, MX wordmark and tagline, all vector.
-/// Returns true when the version number was clicked (for What's new).
-fn brand(ui: &mut egui::Ui) -> bool {
-    let palette = theme::palette(ui.ctx());
-    let mut clicked = false;
-    ui.add(egui::Image::new(theme::icon()).fit_to_exact_size(egui::vec2(36.0, 36.0)));
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Image::new(theme::wordmark(palette))
-                    .fit_to_exact_size(egui::vec2(34.0, 19.0)),
-            );
-            let version = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new(format!("v{}", crate::VERSION))
-                            .size(10.0)
-                            .color(palette.text_muted),
-                    )
-                    .sense(egui::Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let hover = if crate::COMMIT.is_empty() {
-                trf!("Version {}. Click for what's new.", crate::VERSION)
-            } else {
-                trf!(
-                    "Version {}, built from commit {}. Click for what's new.",
-                    crate::VERSION,
-                    crate::COMMIT
-                )
-            };
-            clicked = version.on_hover_text(hover).clicked();
-        });
-        ui.label(
-            RichText::new("SHOOTING CALCULATOR")
-                .size(9.5)
-                .strong()
-                .color(palette.accent)
-                .extra_letter_spacing(1.6),
-        );
-    });
-    clicked
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn mobile_update_notice_fits_above_navigation_from_the_first_frame() {
+    fn a_mobile_notice_fits_above_navigation_from_the_first_frame() {
         for language in Language::ALL {
             for (width, height) in [(320.0, 568.0), (390.0, 844.0), (600.0, 800.0)] {
                 let context = egui::Context::default();
                 theme::apply(&context);
                 let store = Store::open_in_memory().unwrap();
-                store.set_setting(SEEN_VERSION, &"0.8.7").unwrap();
                 store
                     .set_setting(LANGUAGE_SETTING, &Some(language))
                     .unwrap();
                 let mut app = App::new(store);
-                let message = app.status.as_ref().unwrap().text.clone();
+                assert!(app.status.is_none(), "nothing is said at the start");
+                let message = tr("Scope deleted; rifles that had it now have none").repeat(2);
+                app.report(Ok(message.clone()));
                 for time in [0.0, 1.0, STATUS_SECONDS + 0.1] {
                     let expired = time > STATUS_SECONDS;
                     let mut output = context.run_ui(
@@ -2955,11 +2446,14 @@ mod tests {
                     (Page::Bullets, None),
                     (Page::Targets, None),
                     (Page::Cards, None),
+                    (Page::Compare, None),
                     (Page::ShotLog, None),
                     (Page::Sessions, None),
+                    (Page::Settings, None),
                     (Page::Calculate, Some(MenuSheet::GroupsCsv)),
-                    (Page::Calculate, Some(MenuSheet::Main)),
-                    (Page::Calculate, Some(MenuSheet::Theme)),
+                    (Page::Settings, Some(MenuSheet::About)),
+                    (Page::Settings, Some(MenuSheet::WhatsNew)),
+                    (Page::Settings, Some(MenuSheet::Country)),
                 ];
                 for (page, menu) in views {
                     app.page = page;
@@ -2994,7 +2488,11 @@ mod tests {
         theme::apply(&context);
         let store = Store::open_in_memory().unwrap();
         let mut app = App::new(store);
-        assert_eq!(app.theme, ThemeChoice::Dark, "Dark until another is chosen");
+        assert_eq!(
+            app.theme,
+            ThemeChoice::System,
+            "as the device is set until a look is chosen"
+        );
         app.set_theme(&context, ThemeChoice::Sun);
         assert_eq!(theme::palette(&context), &theme::SUN);
         let saved: Option<ThemeChoice> = app.store.setting(THEME_SETTING).unwrap();
@@ -3042,7 +2540,7 @@ mod tests {
         assert!(rounds::entry_for(&app.data.groups.round_log, &group.id).is_none());
         let status = app.status.take().expect("Undo is offered");
         assert!(!status.error);
-        app.undo_delete(*status.undo.expect("with the group"));
+        app.undo(status.undo.expect("with the group"));
         let back = app.data.groups.groups.iter().find(|g| g.id == group.id);
         assert_eq!(back.map(|g| &g.marks), Some(&group.marks));
         assert_eq!(
@@ -3155,5 +2653,847 @@ mod tests {
             assert!(app.status.as_ref().is_some_and(|status| status.error));
             output.textures_delta.clear();
         }
+    }
+    /// Runs the app for a few frames at a size, returning the texts of the
+    /// last one.
+    fn frames(app: &mut App, context: &egui::Context, width: f32) -> Vec<String> {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 844.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut frame),
+            );
+            texts = painted(&output);
+            output.textures_delta.clear();
+        }
+        texts
+    }
+
+    #[test]
+    fn the_first_start_asks_nothing_and_already_answers() {
+        for width in [1280.0, 390.0] {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            let mut app = App::new(Store::open_in_memory().unwrap());
+            assert!(app.page == Page::Calculate, "the first page is Calculate");
+            assert!(app.status.is_none() && app.menu.is_none());
+            assert!(app.purpose.is_none(), "hunting or not is never asked");
+            assert!(app.hunting(), "hunting until the hunter says otherwise");
+            let texts = frames(&mut app, &context, width);
+            let shown = |text: &str| texts.iter().any(|painted| painted.contains(text));
+            assert!(shown("This is an example rifle"), "at {width}: {texts:?}");
+            // The example gives an answer: a hold in clicks. (On a phone
+            // the card says only that; the tiles say what the shot is.)
+            assert!(shown("click"), "the example gives a hold: {texts:?}");
+            assert_eq!(shown("Moose at 150 m"), width >= 640.0);
+            assert!(
+                !shown("Welcome") && !shown("Where do you hunt?"),
+                "no question at the start"
+            );
+            assert!(!shown("Log this shot"), "the example's shots aren't logged");
+            // The example is shown, never saved.
+            assert!(app.data.rifles.is_empty() && app.data.bullets.is_empty());
+            assert!(app.store.rifles().unwrap().is_empty());
+            assert!(app.store.bullets().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_example_goes_when_there_is_a_gun() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        assert!(app.status.is_none(), "loading the demo says nothing");
+        let texts = frames(&mut app, &context, 1280.0);
+        assert!(texts.iter().all(|text| !text.contains("example rifle")));
+        assert!(texts.iter().any(|text| text == "Log this shot"));
+    }
+
+    #[test]
+    fn an_update_marks_whats_new_and_says_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_setting(SEEN_VERSION, &"0.8.7").unwrap();
+        let mut app = App::new(store);
+        assert!(app.status.is_none(), "no notice pops up");
+        assert!(app.news_unseen);
+        let seen: Option<String> = app.store.setting(SEEN_VERSION).unwrap();
+        assert_eq!(seen.as_deref(), Some("0.8.7"), "until What's new is opened");
+        let context = egui::Context::default();
+        theme::apply(&context);
+        app.page = Page::Settings;
+        app.menu = Some(MenuSheet::WhatsNew);
+        frames(&mut app, &context, 390.0);
+        assert!(!app.news_unseen);
+        let seen: Option<String> = app.store.setting(SEEN_VERSION).unwrap();
+        assert_eq!(seen.as_deref(), Some(crate::VERSION));
+        // A first start has nothing to catch up on.
+        let fresh = App::new(Store::open_in_memory().unwrap());
+        assert!(!fresh.news_unseen);
+    }
+
+    #[test]
+    fn a_deleted_rifle_comes_back_with_its_loads_barrels_and_rounds() {
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let rifle = app
+            .data
+            .rifles
+            .iter()
+            .find(|rifle| {
+                rifle.fitted_barrel_id.is_some()
+                    && app.data.loads.iter().any(|load| load.rifle_id == rifle.id)
+            })
+            .cloned()
+            .expect("a demo rifle has a barrel and a load");
+        let of_rifle = |app: &App| {
+            (
+                app.data
+                    .loads
+                    .iter()
+                    .filter(|l| l.rifle_id == rifle.id)
+                    .count(),
+                app.data
+                    .groups
+                    .barrels
+                    .iter()
+                    .filter(|b| b.rifle_id == rifle.id)
+                    .count(),
+                app.data
+                    .groups
+                    .round_log
+                    .iter()
+                    .filter(|e| e.rifle_id == rifle.id)
+                    .count(),
+                app.data
+                    .groups
+                    .cleans
+                    .iter()
+                    .filter(|c| c.rifle_id == rifle.id)
+                    .count(),
+            )
+        };
+        let before = of_rifle(&app);
+        assert!(before.0 > 0 && before.1 > 0, "{before:?}");
+
+        app.apply(Action::DeleteRifle(rifle.id.clone()));
+        assert!(app.data.rifles.iter().all(|other| other.id != rifle.id));
+        assert_eq!(of_rifle(&app), (0, 0, 0, 0), "what belongs to it goes too");
+        let status = app.status.take().expect("the delete is reported");
+        assert!(!status.error);
+        app.undo(status.undo.expect("Undo is offered"));
+        let back = app.data.rifles.iter().find(|other| other.id == rifle.id);
+        assert_eq!(back.map(|rifle| &rifle.name), Some(&rifle.name));
+        assert_eq!(
+            back.and_then(|rifle| rifle.fitted_barrel_id.clone()),
+            rifle.fitted_barrel_id
+        );
+        assert_eq!(of_rifle(&app), before, "all of it is back");
+    }
+
+    #[test]
+    fn deletes_of_every_kind_can_be_undone() {
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let counts = |app: &App| {
+            [
+                app.data.bullets.len(),
+                app.data.loads.len(),
+                app.data.scopes.len(),
+                app.data
+                    .rifles
+                    .iter()
+                    .filter(|r| r.scope_id.is_some())
+                    .count(),
+                app.data.targets.len(),
+                app.data.shotguns.len(),
+                app.data.shells.len(),
+                app.data.shotgun_loads.len(),
+                app.data.groups.sessions.len(),
+                app.data
+                    .groups
+                    .groups
+                    .iter()
+                    .filter(|g| g.session_id.is_some())
+                    .count(),
+            ]
+        };
+        let before = counts(&app);
+        let bullet = app
+            .data
+            .loads
+            .first()
+            .map(|load| load.bullet_id.clone())
+            .expect("a demo load");
+        let deletes = [
+            Action::DeleteBullet(bullet),
+            Action::DeleteScope(app.data.scopes[0].id.clone()),
+            Action::DeleteTarget(app.data.targets[0].id.clone()),
+            Action::DeleteShotgun(app.data.shotguns[0].id.clone()),
+            Action::DeleteShell(app.data.shotgun_loads[0].shell_id.clone()),
+            Action::DeleteShotgunLoad(app.data.shotgun_loads[0].id.clone()),
+            Action::DeleteLoad(app.data.loads[0].id.clone()),
+            Action::Record(Box::new(crate::records::Change::DeleteSession(
+                app.data.groups.sessions[0].id.clone(),
+            ))),
+        ];
+        for delete in deletes {
+            app.apply(delete);
+            assert_ne!(counts(&app), before, "something was deleted");
+            let status = app.status.take().expect("the delete is reported");
+            assert!(!status.error, "{}", status.text);
+            app.undo(status.undo.expect("Undo is offered"));
+            assert!(!app.status.as_ref().is_some_and(|status| status.error));
+            assert_eq!(counts(&app), before, "and Undo put it back");
+        }
+    }
+
+    #[test]
+    fn the_night_look_paints_nothing_but_red() {
+        for width in [1280.0, 390.0] {
+            let context = egui::Context::default();
+            theme::apply(&context);
+            let store = Store::open_in_memory().unwrap();
+            store
+                .set_setting(THEME_SETTING, &ThemeChoice::Night)
+                .unwrap();
+            let mut app = App::new(store);
+            app.apply(Action::LoadDemo);
+            let mut frame = eframe::Frame::_new_kittest();
+            for page in [Page::Calculate, Page::Rifles, Page::Groups, Page::Settings] {
+                app.page = page;
+                let mut meshes = Vec::new();
+                for _ in 0..3 {
+                    let mut output = context.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 844.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| eframe::App::ui(&mut app, ui, &mut frame),
+                    );
+                    output.textures_delta.clear();
+                    meshes = context.tessellate(output.shapes, output.pixels_per_point);
+                }
+                assert_eq!(theme::palette(&context), &theme::NIGHT);
+                let mut vertices = 0;
+                for primitive in &meshes {
+                    let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else {
+                        continue;
+                    };
+                    for vertex in &mesh.vertices {
+                        vertices += 1;
+                        assert_eq!(
+                            (vertex.color.g(), vertex.color.b()),
+                            (0, 0),
+                            "{:?} at {:?} isn't red",
+                            vertex.color,
+                            vertex.pos
+                        );
+                    }
+                }
+                assert!(vertices > 100, "the page was painted");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_opens_over_a_page_and_goes_back_to_it() {
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.page = Page::Groups;
+        app.toggle_settings();
+        assert!(app.page == Page::Settings);
+        app.toggle_settings();
+        assert!(app.page == Page::Groups, "back where it was opened from");
+        app.toggle_settings();
+        app.back();
+        assert!(app.page == Page::Groups, "Back leaves Settings too");
+        // Sessions belong to Groups, cards and the shot log to Calculate.
+        app.page = Page::Sessions;
+        app.back();
+        assert!(app.page == Page::Groups);
+        app.page = Page::Cards;
+        app.back();
+        assert!(app.page == Page::Calculate);
+    }
+    #[test]
+    fn undoing_a_scope_delete_keeps_what_the_rifle_changed_since() {
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let scope = app.data.scopes[0].id.clone();
+        let mut rifle = app.data.rifles[0].clone();
+        rifle.scope_id = Some(scope.clone());
+        rifle.reticle_id = Some(PLAIN_CROSSHAIR.to_owned());
+        app.apply(Action::SaveRifle(rifle.clone()));
+
+        app.apply(Action::DeleteScope(scope.clone()));
+        let after_delete = app.data.rifles.iter().find(|r| r.id == rifle.id).unwrap();
+        assert_eq!(after_delete.scope_id, None, "the rifle loses the scope");
+        // The range table changes while Undo is still on offer.
+        let mut changed = after_delete.clone();
+        changed.table.end_m += 100.0;
+        app.apply(Action::SaveTable(changed.clone()));
+        let status = app.status.take().expect("Undo still stands");
+        app.undo(status.undo.expect("Undo is offered"));
+
+        let back = app.data.rifles.iter().find(|r| r.id == rifle.id).unwrap();
+        assert_eq!(back.scope_id, Some(scope), "the scope is back on the rifle");
+        assert_eq!(back.reticle_id.as_deref(), Some(PLAIN_CROSSHAIR));
+        assert_eq!(
+            back.table.end_m, changed.table.end_m,
+            "and the edit is kept"
+        );
+    }
+
+    #[test]
+    fn a_message_said_twice_gets_its_time_twice() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        let show = |app: &mut App, time: f64| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 844.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| app.status_bar(ui),
+            );
+            output.textures_delta.clear();
+        };
+        app.report(Ok("Shot deleted".to_owned()));
+        show(&mut app, 0.0);
+        // The same words again, just before the first would go.
+        app.report(Ok("Shot deleted".to_owned()));
+        show(&mut app, STATUS_SECONDS - 1.0);
+        show(&mut app, STATUS_SECONDS + 1.0);
+        assert!(app.status.is_some(), "the second message has its own time");
+        show(&mut app, 2.0 * STATUS_SECONDS);
+        assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn field_mode_is_only_on_where_it_is_drawn() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        app.calculator.set_field_mode(true);
+        let texts = frames(&mut app, &context, 390.0);
+        assert!(app.calculator.in_field_mode());
+        assert!(
+            texts.iter().any(|text| text == "‹ Calculate"),
+            "the field view is shown, with its way back to the page"
+        );
+        // A shotgun has no hold: the page comes back, with its header.
+        let shotgun = app.data.shotguns[0].id.clone();
+        app.calculator.inputs.rifle_id = Some(shotgun);
+        frames(&mut app, &context, 390.0);
+        assert!(!app.calculator.in_field_mode());
+        // And it doesn't come back by itself with the next rifle.
+        app.calculator.inputs.rifle_id = Some(app.data.rifles[0].id.clone());
+        app.calculator.inputs.bullet_id = None;
+        let texts = frames(&mut app, &context, 390.0);
+        assert!(!app.calculator.in_field_mode());
+        assert!(texts.iter().all(|text| text != "‹ Calculate"));
+    }
+
+    #[test]
+    fn the_phones_more_menu_logs_the_shot_and_opens_field_mode() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        // The example rifle has a hold, but its shots aren't kept.
+        let mut fresh = App::new(Store::open_in_memory().unwrap());
+        frames(&mut fresh, &context, 390.0);
+        assert!(fresh.calculator.has_hold() && !fresh.calculator.can_log());
+        fresh.calculator.log_shot();
+        frames(&mut fresh, &context, 390.0);
+        assert!(fresh.data.shots.is_empty() && fresh.page == Page::Calculate);
+
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let texts = frames(&mut app, &context, 390.0);
+        assert!(
+            texts
+                .iter()
+                .all(|text| text != "Field mode" && text != "Log this shot" && text != "Cards"),
+            "the menu's matters are off the calculation: {texts:?}"
+        );
+        assert!(app.calculator.can_log());
+        // The menu lists them.
+        app.menu = Some(MenuSheet::More);
+        let texts = frames(&mut app, &context, 390.0);
+        for row in [
+            "Field mode",
+            "Log this shot",
+            "Cards",
+            "Shot log",
+            "Sessions",
+        ] {
+            assert!(texts.iter().any(|text| text == row), "{row} in More");
+        }
+        app.menu = None;
+        // Log this shot, as the menu asks for it.
+        app.calculator.log_shot();
+        frames(&mut app, &context, 390.0);
+        assert_eq!(app.data.shots.len(), 1, "the shot is in the log");
+        assert!(app.page == Page::ShotLog, "and open there");
+        // A shotgun has no hold to log or to show in field mode.
+        app.page = Page::Calculate;
+        app.calculator.inputs.rifle_id = Some(app.data.shotguns[0].id.clone());
+        frames(&mut app, &context, 390.0);
+        assert!(!app.calculator.has_hold() && !app.calculator.can_log());
+    }
+    #[test]
+    fn compare_opens_from_calculate_draws_every_view_and_is_kept() {
+        use crate::compare::{Curve, HoldIn, Loads, RifleView, Settings, ShotView};
+        for choice in [ThemeChoice::Dark, ThemeChoice::Sun, ThemeChoice::Night] {
+            for width in [1300.0, 390.0] {
+                let context = egui::Context::default();
+                theme::apply(&context);
+                let store = Store::open_in_memory().unwrap();
+                store.set_setting(THEME_SETTING, &choice).unwrap();
+                store
+                    .set_setting(PURPOSE_SETTING, &Purpose::Hunting)
+                    .unwrap();
+                let mut app = App::new(store);
+                app.apply(Action::LoadDemo);
+                frames(&mut app, &context, width);
+
+                // The rifle on Calculate: its bullets side by side.
+                let rifle = app
+                    .data
+                    .rifles
+                    .iter()
+                    .find(|rifle| rifle.caliber == "308-win")
+                    .unwrap()
+                    .clone();
+                app.calculator.set_gun(rifle.id.clone());
+                app.apply(Action::CompareLoads);
+                assert!(app.page == Page::Compare);
+                assert_eq!(app.compare.settings.saved.len(), 1);
+                assert_eq!(app.compare.depth(), 1, "open over the list");
+                for view in [RifleView::Curves, RifleView::Ranges, RifleView::Shot] {
+                    for (curve, hold_in) in [
+                        (Curve::Drop, HoldIn::Clicks),
+                        (Curve::Wind, HoldIn::Mil),
+                        (Curve::Energy, HoldIn::Moa),
+                        (Curve::Velocity, HoldIn::Length),
+                    ] {
+                        let saved = &mut app.compare.settings.saved[0];
+                        (saved.rifle_view, saved.curve, saved.hold_in) = (view, curve, hold_in);
+                        let texts = frames(&mut app, &context, width);
+                        assert!(
+                            texts.iter().any(|text| text.contains(&rifle.name)),
+                            "{view:?} {curve:?} {width}: {texts:?}"
+                        );
+                    }
+                }
+                // Two loads have their difference; none, or no target, still draw.
+                let saved = &mut app.compare.settings.saved[0];
+                saved.rifle_view = RifleView::Ranges;
+                let Loads::Rifles(loads) = &mut saved.loads else {
+                    panic!("rifle loads");
+                };
+                loads.truncate(2);
+                let texts = frames(&mut app, &context, width);
+                assert!(texts.iter().any(|text| text == "Difference"), "{texts:?}");
+                let saved = &mut app.compare.settings.saved[0];
+                saved.target_id = None;
+                for view in [RifleView::Curves, RifleView::Ranges, RifleView::Shot] {
+                    app.compare.settings.saved[0].rifle_view = view;
+                    frames(&mut app, &context, width);
+                }
+                let Loads::Rifles(loads) = &mut app.compare.settings.saved[0].loads else {
+                    panic!("rifle loads");
+                };
+                loads.clear();
+                frames(&mut app, &context, width);
+
+                // A shotgun's shells: their patterns on a bird, and their numbers.
+                app.page = Page::Calculate;
+                let shotgun = app.data.shotguns[0].id.clone();
+                app.calculator.set_gun(shotgun);
+                app.apply(Action::CompareLoads);
+                assert_eq!(app.compare.settings.saved.len(), 2);
+                app.compare.settings.saved[0].target_id = Some("mallard".to_owned());
+                for view in [ShotView::Patterns, ShotView::Numbers] {
+                    app.compare.settings.saved[0].shot_view = view;
+                    // A load is worked out a frame.
+                    for _ in 0..3 {
+                        frames(&mut app, &context, width);
+                    }
+                }
+                app.compare.settings.saved[0].shot_view = ShotView::Patterns;
+                let texts = frames(&mut app, &context, width);
+                assert!(
+                    texts
+                        .iter()
+                        .any(|text| text.contains("pellets on the hit area")),
+                    "{texts:?}"
+                );
+
+                // It is kept on the device, and read again at the next start.
+                let kept: Settings = app
+                    .store
+                    .setting(crate::compare::SETTINGS)
+                    .unwrap()
+                    .expect("kept");
+                assert_eq!(kept, app.compare.settings);
+
+                // A deleted comparison comes back with Undo, where it was.
+                let before = app.compare.settings.clone();
+                let gone = app.compare.settings.saved.remove(1);
+                app.compare.deleted = Some((1, gone));
+                frames(&mut app, &context, width);
+                let status = app.status.take().expect("Undo is offered");
+                assert_eq!(status.text, "Comparison deleted");
+                app.undo(status.undo.expect("an undo"));
+                assert_eq!(app.compare.settings, before);
+
+                // Back: to the list, then to Calculate.
+                app.go_back();
+                assert!(app.page == Page::Compare && app.compare.depth() == 0);
+                app.go_back();
+                assert!(app.page == Page::Calculate);
+            }
+        }
+    }
+
+    #[test]
+    fn the_phones_menu_opens_the_comparison_of_the_gun_on_calculate() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        // With the example rifle alone there is nothing of the hunter's to
+        // compare: the page says so, and keeps nothing.
+        app.apply(Action::CompareLoads);
+        assert!(app.page == Page::Calculate && app.compare.settings.saved.is_empty());
+        app.page = Page::Compare;
+        let texts = frames(&mut app, &context, 390.0);
+        assert!(
+            texts.iter().any(|text| text.starts_with("Add a gun")),
+            "{texts:?}"
+        );
+        app.page = Page::Calculate;
+
+        app.apply(Action::LoadDemo);
+        frames(&mut app, &context, 390.0);
+        app.menu = Some(MenuSheet::More);
+        let texts = frames(&mut app, &context, 390.0);
+        assert!(
+            texts.iter().any(|text| text == "Compare"),
+            "Compare in More"
+        );
+        assert!(
+            texts.iter().all(|text| text != "Compare loads"),
+            "the phone's page has no button for it: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn marks_and_barrel_changes_can_be_undone() {
+        use crate::records::Change;
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let rifle = app
+            .data
+            .rifles
+            .iter()
+            .find(|rifle| rifle.fitted_barrel_id.is_some())
+            .cloned()
+            .expect("a demo rifle has a barrel fitted");
+        let barrel = rifle.fitted_barrel_id.clone().unwrap();
+        let state = |app: &App| {
+            let groups = &app.data.groups;
+            let fitted = app
+                .data
+                .rifles
+                .iter()
+                .find(|other| other.id == rifle.id)
+                .and_then(|rifle| rifle.fitted_barrel_id.clone());
+            let retired = groups
+                .barrels
+                .iter()
+                .find(|other| other.id == barrel)
+                .map(|barrel| barrel.retired_at.is_some());
+            (
+                groups.cleans.len(),
+                groups.zero_resets.len(),
+                groups.round_log.len(),
+                groups.barrels.len(),
+                fitted,
+                retired,
+            )
+        };
+        let before = state(&app);
+        let entry = app
+            .data
+            .groups
+            .round_log
+            .iter()
+            .find(|entry| entry.group_id.is_none())
+            .or(app.data.groups.round_log.first())
+            .expect("the demo has a round log")
+            .id
+            .clone();
+        let changes = [
+            Action::Record(Box::new(Change::MarkCleaned(ballistics_store::Clean::new(
+                &rifle.id,
+                Some(&barrel),
+                ballistics_store::model::now_ms(),
+            )))),
+            Action::SaveZeroReset(ballistics_store::ZeroReset::new(
+                &rifle.id,
+                Some(&barrel),
+                ballistics_store::model::now_ms(),
+            )),
+            Action::Record(Box::new(Change::DeleteRounds(entry))),
+            Action::Record(Box::new(Change::RetireBarrel(barrel.clone()))),
+            Action::Record(Box::new(Change::DeleteBarrel(barrel.clone()))),
+        ];
+        for change in changes {
+            app.apply(change);
+            assert_ne!(state(&app), before, "something changed");
+            let status = app.status.take().expect("the change is reported");
+            assert!(!status.error, "{}", status.text);
+            app.undo(status.undo.expect("Undo is offered"));
+            assert!(!app.status.as_ref().is_some_and(|status| status.error));
+            assert_eq!(state(&app), before, "and Undo put it back");
+        }
+    }
+
+    #[test]
+    fn a_deleted_stand_or_card_design_can_be_put_back() {
+        use crate::cards::stand::Stand;
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        let named = |name: &str| Stand {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        app.cards.settings.stands = vec![named("North"), named("Bog"), named("Ridge")];
+        app.cards.settings.stand_index = 1;
+        let before = app.cards.settings.clone();
+        assert!(
+            undo::card_delete(&before, &before).is_none(),
+            "nothing deleted"
+        );
+
+        app.cards.settings.stands.remove(1);
+        app.cards.settings.stand_index = 0;
+        let (text, undo) = undo::card_delete(&before, &app.cards.settings).expect("a delete");
+        assert_eq!(text, "Stand deleted");
+        // Another stand is renamed before Undo: that edit is kept.
+        app.cards.settings.stands[0].name = "North tower".to_owned();
+        app.undo(undo);
+        let names: Vec<&str> = app
+            .cards
+            .settings
+            .stands
+            .iter()
+            .map(|stand| stand.name.as_str())
+            .collect();
+        assert_eq!(names, ["North tower", "Bog", "Ridge"]);
+        assert_eq!(app.cards.settings.stand_index, 1, "and it is the one shown");
+    }
+
+    #[test]
+    fn a_swipe_across_the_hold_changes_rifle_in_field_mode() {
+        let context = egui::Context::default();
+        theme::apply(&context);
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let first = app.data.rifles[0].id.clone();
+        app.calculator.inputs.rifle_id = Some(first.clone());
+        app.calculator.set_field_mode(true);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let mut run = |app: &mut App, events: Vec<egui::Event>| {
+            time += 0.05;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 844.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut frame),
+            );
+            // Where the hold's big digits were painted.
+            let hold = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text)
+                    if text
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|s| s.format.font_id.size > 60.0) =>
+                {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            output.textures_delta.clear();
+            hold
+        };
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let at = run(&mut app, Vec::new()).expect("the hold is shown in huge digits");
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(
+            &mut app,
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+        );
+        for step in 1..=6 {
+            let to = at - egui::vec2(25.0 * step as f32, 0.0);
+            run(&mut app, vec![egui::Event::PointerMoved(to)]);
+        }
+        let end = at - egui::vec2(150.0, 0.0);
+        run(&mut app, vec![button(end, false)]);
+        run(&mut app, Vec::new());
+        let second = app.data.rifles[1].id.clone();
+        assert_eq!(
+            app.calculator.inputs.rifle_id,
+            Some(second),
+            "a swipe to the left brings the next rifle"
+        );
+        assert!(app.calculator.in_field_mode());
+    }
+    #[test]
+    fn undoing_a_retire_gives_an_edited_rifle_its_barrel_back() {
+        use crate::records::Change;
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let rifle = app
+            .data
+            .rifles
+            .iter()
+            .find(|rifle| rifle.fitted_barrel_id.is_some())
+            .cloned()
+            .unwrap();
+        let barrel = rifle.fitted_barrel_id.clone().unwrap();
+        // The rifle is open with a change that isn't saved.
+        app.rifles.edit_load(&rifle, "");
+        let mut renamed = rifle.clone();
+        renamed.name = "Renamed, not saved".to_owned();
+        app.rifles.set_draft(renamed);
+        assert!(app.rifles.unsaved(&app.data));
+
+        app.apply(Action::Record(Box::new(Change::RetireBarrel(
+            barrel.clone(),
+        ))));
+        assert_eq!(app.rifles.draft().unwrap().fitted_barrel_id, None);
+        let status = app.status.take().unwrap();
+        app.undo(status.undo.expect("Undo is offered"));
+        let draft = app.rifles.draft().expect("the rifle is still open");
+        assert_eq!(draft.name, "Renamed, not saved", "the edit is kept");
+        assert_eq!(
+            draft.fitted_barrel_id,
+            Some(barrel.clone()),
+            "and saving it won't take the barrel off again"
+        );
+        let stored = app.data.groups.barrels.iter().find(|b| b.id == barrel);
+        assert_eq!(stored.and_then(|barrel| barrel.retired_at), None);
+    }
+
+    #[test]
+    fn one_undo_puts_back_every_delete_made_while_it_was_on_offer() {
+        use crate::records::Change;
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        app.apply(Action::LoadDemo);
+        let entries: Vec<String> = app
+            .data
+            .groups
+            .round_log
+            .iter()
+            .take(2)
+            .map(|entry| entry.id.clone())
+            .collect();
+        assert_eq!(entries.len(), 2, "the demo logs rounds");
+        let before = app.data.groups.round_log.len();
+        for entry in &entries {
+            app.apply(Action::Record(Box::new(Change::DeleteRounds(
+                entry.clone(),
+            ))));
+        }
+        assert_eq!(app.data.groups.round_log.len(), before - 2);
+        let status = app.status.take().unwrap();
+        app.undo(status.undo.expect("Undo is offered"));
+        assert_eq!(app.data.groups.round_log.len(), before, "both are back");
+    }
+
+    #[test]
+    fn a_second_click_right_after_one_that_acts_is_ignored() {
+        let context = egui::Context::default();
+        let mut acted = Vec::new();
+        for time in [0.0, 0.1, 0.3, 1.0, 1.2, 2.0] {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    if crate::widgets::once(ui, true) {
+                        acted.push(time);
+                    }
+                    assert!(!crate::widgets::once(ui, false));
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert_eq!(acted, [0.0, 1.0, 2.0]);
+    }
+    #[test]
+    fn the_phone_layout_scrolls_by_dragging_from_the_first_drag() {
+        let screen = |width: f32| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 844.0),
+            )),
+            ..Default::default()
+        };
+        // A wide window: a drag with the mouse doesn't scroll.
+        let context = egui::Context::default();
+        let mut app = App::new(Store::open_in_memory().unwrap());
+        let mut wide = screen(1280.0);
+        eframe::App::raw_input_hook(&mut app, &context, &mut wide);
+        assert!(wide.events.is_empty());
+        let mut output = context.run_ui(wide, |_| {});
+        output.textures_delta.clear();
+        assert!(!context.input(|input| input.has_touch_screen()));
+
+        // The phone layout: egui is told once that drags scroll, before any
+        // finger or mouse has moved.
+        let mut narrow = screen(390.0);
+        eframe::App::raw_input_hook(&mut app, &context, &mut narrow);
+        assert_eq!(narrow.events.len(), 1);
+        let mut output = context.run_ui(narrow, |_| {});
+        output.textures_delta.clear();
+        assert!(context.input(|input| input.has_touch_screen()));
+        assert!(egui::containers::scroll_area::DragScroll::OnTouch.enabled(&context));
+        let mut again = screen(390.0);
+        eframe::App::raw_input_hook(&mut app, &context, &mut again);
+        assert!(again.events.is_empty(), "told once");
     }
 }

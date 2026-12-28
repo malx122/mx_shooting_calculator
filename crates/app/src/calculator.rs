@@ -23,10 +23,11 @@ use crate::i18n::{target_name, tr, trf};
 use crate::mobile;
 use crate::sight_picture::{SightPicture, magnification_slider, magnification_text};
 use crate::theme;
-use crate::trajectory3d;
 use crate::units::{self, Quantity, UnitPrefs, quantity};
 use crate::widgets::{caliber_name, fold, grid, number};
 
+mod answer;
+mod field;
 mod phone;
 mod shotgun;
 
@@ -47,14 +48,34 @@ pub enum PressureSource {
 }
 
 /// What the desktop shows under the results: the range table, or the
-/// trajectory as a graph or in 3D.
+/// trajectory as a graph.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LowerView {
+    /// The range table. (Compare loads, once a tab here, has a page of its
+    /// own: a setting that still names it opens the table.)
     #[default]
+    #[serde(alias = "compare")]
     Table,
+    /// The trajectory as a graph. (The 3D scene that was once here is
+    /// gone: a setting that still names it opens the graph.)
+    #[serde(alias = "scene")]
     Graph,
-    Scene,
+}
+
+/// What shows under the hold on a phone: one of them at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneTab {
+    /// The view through the scope.
+    #[default]
+    Scope,
+    /// The range table.
+    Table,
+    /// The trajectory as a graph.
+    Trajectory,
+    /// The ethical range, the hit chance, the dead-on hold and the zeros.
+    Limits,
 }
 
 /// Everything entered on this page. Saved on the device between sessions.
@@ -121,10 +142,10 @@ pub struct Inputs {
     /// Show the sight picture zoomed in around the aiming point.
     /// Show the reticle's illuminated parts lit.
     pub illumination: bool,
-    /// Show the trajectory in 3D instead of as a graph.
-    pub trajectory_3d: bool,
     /// The desktop's view under the results.
     pub lower_view: LowerView,
+    /// What shows under the hold on a phone.
+    pub phone_tab: PhoneTab,
     /// For a shotgun: which of its barrels, counted from 0.
     pub barrel: usize,
     /// Whether `target_range_m` is a shotgun's range rather than a rifle's.
@@ -178,8 +199,8 @@ impl Default for Inputs {
             magnification: None,
             dial_elevation: false,
             illumination: false,
-            trajectory_3d: false,
             lower_view: LowerView::Table,
+            phone_tab: PhoneTab::Scope,
             barrel: 0,
             range_is_shotgun: false,
             other_range_m: None,
@@ -206,6 +227,20 @@ impl Inputs {
             .unwrap_or(first_time);
         self.target_range_m = range;
         self.range_is_shotgun = shotgun;
+    }
+
+    /// The range kept for a kind of gun, whichever kind is chosen now: a
+    /// shotgun's when a rifle is on Calculate, and the other way round.
+    pub fn range_of(&self, shotgun: bool) -> f64 {
+        if self.range_is_shotgun == shotgun {
+            self.target_range_m
+        } else {
+            self.other_range_m.unwrap_or(if shotgun {
+                SHOTGUN_RANGE_M
+            } else {
+                Inputs::default().target_range_m
+            })
+        }
     }
 
     /// The weather and the shot, for the engine.
@@ -253,7 +288,7 @@ pub struct Aim {
 }
 
 impl Aim {
-    fn new(inputs: &Inputs, data: &Data) -> Aim {
+    pub fn new(inputs: &Inputs, data: &Data) -> Aim {
         let Some(id) = &inputs.target_id else {
             return Aim {
                 target: None,
@@ -407,6 +442,25 @@ pub struct CalculatorPage {
     precision: crate::groups::analyse::Memo<Option<crate::groups::analyse::pool::Precision>>,
     /// A shotgun's results, when one is chosen.
     shotgun: crate::shotguns::ShotgunResults,
+    /// Field mode: the hold in huge digits over the range and the wind.
+    field: bool,
+    /// The hunter asked for the gun's loads side by side: the app opens
+    /// the Compare page with them.
+    pub compare_asked: bool,
+    /// A rifle's hold is worked out on the page, as of the last time it
+    /// was shown: field mode has something to show.
+    has_hold: bool,
+    /// That hold can be kept in the shot log (it isn't the example's).
+    loggable: bool,
+    /// The app's menu asked to log the shot: done when the page is next
+    /// drawn, where the solution is.
+    log_asked: bool,
+    /// The table or the trajectory has the whole screen: a phone turned on
+    /// its side with one of them open. As of the last frame.
+    full_screen: bool,
+    /// A dialog or sheet of the app is open over the page: its keys (F,
+    /// Escape) aren't the page's.
+    pub covered: bool,
 }
 
 impl CalculatorPage {
@@ -414,13 +468,67 @@ impl CalculatorPage {
     /// Views open over the results on a phone: the inputs page, a picker.
     pub fn depth(&self) -> usize {
         usize::from(self.phone_view != phone::PhoneView::Results)
+            + usize::from(self.field)
             + usize::from(self.picker.is_some())
+    }
+
+    /// Field mode is on: the page is the hold and little else.
+    pub fn in_field_mode(&self) -> bool {
+        self.field
+    }
+
+    /// Calculates with another gun; it has its own bullets or shells, so
+    /// the one chosen for the last gun goes.
+    pub fn set_gun(&mut self, id: String) {
+        if self.inputs.rifle_id.as_deref() != Some(id.as_str()) {
+            self.inputs.rifle_id = Some(id);
+            self.inputs.bullet_id = None;
+            self.inputs.barrel = 0;
+        }
+    }
+
+    /// The table or the trajectory has the whole screen (a phone on its
+    /// side): the app leaves out its header and tabs.
+    pub fn is_full_screen(&self) -> bool {
+        self.full_screen
+    }
+
+    /// A rifle's hold is on the page: field mode can show it.
+    pub fn has_hold(&self) -> bool {
+        self.has_hold
+    }
+
+    /// The hold on the page can be kept in the shot log.
+    pub fn can_log(&self) -> bool {
+        self.loggable
+    }
+
+    /// Keeps the shot on the page in the shot log, when the page is next
+    /// drawn.
+    pub fn log_shot(&mut self) {
+        self.log_asked = self.loggable;
+    }
+
+    pub fn set_field_mode(&mut self, on: bool) {
+        self.field = on;
+    }
+
+    /// Shoots at another target (or none): it brings its own hit zone and
+    /// energy, so what was set for the last one goes.
+    pub fn set_target(&mut self, target: Option<String>) {
+        if target != self.inputs.target_id {
+            self.inputs.target_id = target;
+            self.inputs.min_energy_override_j = None;
+            self.inputs.min_velocity_override_mps = None;
+        }
     }
 
     /// Closes the picker, or goes back to the results.
     pub fn back(&mut self) {
         if self.picker.is_some() {
             self.picker = None;
+        } else if self.field {
+            self.field = false;
         } else {
             self.phone_view = phone::PhoneView::Results;
         }
@@ -441,6 +549,13 @@ impl CalculatorPage {
             row_chances: None,
             precision: crate::groups::analyse::Memo::default(),
             shotgun: crate::shotguns::ShotgunResults::default(),
+            field: false,
+            compare_asked: false,
+            has_hold: false,
+            loggable: false,
+            log_asked: false,
+            full_screen: false,
+            covered: false,
         }
     }
 
@@ -594,11 +709,11 @@ impl CalculatorPage {
         if let Some(magnification) = requested.magnification {
             self.inputs.magnification = Some(magnification);
         }
-        if let Some(three_d) = requested.trajectory_3d {
-            self.inputs.trajectory_3d = three_d;
-        }
         if let Some(view) = requested.lower_view {
             self.inputs.lower_view = view;
+        }
+        if let Some(tab) = requested.phone_tab {
+            self.inputs.phone_tab = tab;
         }
         if let Some(range) = requested.range {
             self.inputs.target_range_m = range;
@@ -621,6 +736,18 @@ impl CalculatorPage {
         if let Some(shot) = requested.log_shot {
             actions.push(Action::LogShot(shot));
         }
+        if let Some(page) = requested.goto {
+            actions.push(Action::Goto(page));
+        }
+        if requested.choose_country {
+            actions.push(Action::ChooseCountry);
+        }
+        if requested.field {
+            self.field = true;
+        }
+        if requested.compare {
+            self.compare_asked = true;
+        }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, data: &Data) -> Vec<Action> {
@@ -632,6 +759,12 @@ impl CalculatorPage {
         let shotgun = self.selected_shotgun(data);
         self.inputs.range_for(shotgun.is_some());
         if let Some(shotgun) = shotgun {
+            // Field mode and the shot log are for a rifle's hold.
+            self.field = false;
+            self.has_hold = false;
+            self.loggable = false;
+            self.log_asked = false;
+            self.full_screen = false;
             self.show_shotgun(ui, data, &shotgun, &mut actions);
             return actions;
         }
@@ -665,6 +798,36 @@ impl CalculatorPage {
         let aim = Aim::new(&self.inputs, data);
         self.remember_target();
 
+        // F opens and closes field mode, unless something is being typed or
+        // a dialog is open over the page.
+        if !self.covered
+            && self.picker.is_none()
+            && !context.egui_wants_keyboard_input()
+            && context.input(|input| input.key_pressed(egui::Key::F) && input.modifiers.is_none())
+        {
+            self.field = !self.field;
+        }
+        // Only with a rifle and a bullet to work a hold out for.
+        self.field &= rifle.is_some() && bullet.is_some();
+        if self.field
+            && let (Some(rifle), Some(bullet)) = (&rifle, &bullet)
+        {
+            self.show_field(
+                ui,
+                data,
+                &Shot {
+                    rifle,
+                    bullet,
+                    load: load.as_ref(),
+                    optics: optics.as_ref(),
+                    aim: &aim,
+                    country: data.country,
+                },
+                &mut actions,
+            );
+            return actions;
+        }
+
         if mobile::is_narrow(context) {
             self.show_phone(
                 ui,
@@ -677,6 +840,7 @@ impl CalculatorPage {
                     optics: optics.as_ref(),
                     aim: &aim,
                     country: data.country,
+                    example: data.example,
                 },
                 &mut actions,
             );
@@ -684,12 +848,61 @@ impl CalculatorPage {
             return actions;
         }
 
+        // Work the shot out first, then lend what was worked out to the
+        // results while the inputs beside them are still being changed.
+        let solved = match (&rifle, &bullet) {
+            (Some(rifle), Some(bullet)) => {
+                let solved = self.solve(
+                    context,
+                    &Shot {
+                        rifle,
+                        bullet,
+                        load: load.as_ref(),
+                        optics: optics.as_ref(),
+                        aim: &aim,
+                        country: data.country,
+                    },
+                );
+                Some(solved)
+            }
+            _ => None,
+        };
+        let cache = self.cache.take();
+        let shown = self.inputs.clone();
+        let view = match (&rifle, &bullet, solved, &cache) {
+            (Some(rifle), Some(bullet), Some(solved), Some((_, computed))) => Some(results_view(
+                &shown,
+                &Shot {
+                    rifle,
+                    bullet,
+                    load: load.as_ref(),
+                    optics: optics.as_ref(),
+                    aim: &aim,
+                    country: data.country,
+                },
+                solved,
+                computed,
+                data.example,
+            )),
+            _ => None,
+        };
+        let mut requested = ViewRequests::default();
+        self.full_screen = false;
+        self.note_hold(
+            view.as_ref().and_then(|view| view.as_ref().ok()),
+            &mut requested,
+        );
+
         egui::Panel::left("calculator-inputs")
             .resizable(true)
-            .default_size(370.0)
-            .max_size(560.0)
+            .default_size(360.0)
+            .max_size(480.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    if data.example {
+                        get_started(ui, &mut actions);
+                        ui.add_space(8.0);
+                    }
                     self.equipment(
                         ui,
                         data,
@@ -707,10 +920,17 @@ impl CalculatorPage {
                         ui.add_space(4.0);
                         self.conditions(ui, data, &aim, Some(bullet), &mut actions);
                     }
+                    if let Some(Ok((view, solution, _))) = &view {
+                        ui.add_space(10.0);
+                        rail_panel(ui, |ui| {
+                            let size = ui.available_width().min(380.0);
+                            view.sight_picture(ui, solution, size, &mut requested);
+                        });
+                    }
                 });
             });
 
-        egui::CentralPanel::default().show(ui, |ui| match (&rifle, &bullet) {
+        egui::CentralPanel::default().show(ui, |ui| match (&rifle, &view) {
             (None, _) => {
                 ui.heading(tr("Add a rifle to start"));
                 ui.label(tr(
@@ -743,30 +963,29 @@ impl CalculatorPage {
                     actions.push(Action::ShowBulletsFor(rifle.caliber.clone()));
                 }
             }
-            (Some(rifle), Some(bullet)) => {
-                let shot = Shot {
-                    rifle,
-                    bullet,
-                    load: load.as_ref(),
-                    optics: optics.as_ref(),
-                    aim: &aim,
-                    country: data.country,
-                };
-                let results = self.with_results(context, &shot, |view, solution, optimal| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| view.show(ui, solution, optimal))
-                        .inner
-                });
-                match results {
-                    Ok(requested) => self.apply_requests(requested, rifle, context, &mut actions),
-                    Err(error) => {
-                        ui.heading(tr("No solution"));
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                }
+            (Some(_), Some(Ok((view, solution, optimal)))) => {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| view.show(ui, solution, *optimal, &mut requested));
+            }
+            (Some(_), Some(Err(error))) => {
+                ui.heading(tr("No solution"));
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
         });
+        if let Some(Ok((view, solution, _))) = &view {
+            let (ethical, point_blank) = view.limits_of(solution);
+            self.limits = (ethical, point_blank.map(|blank| blank.far_limit));
+        }
+        drop(view);
+        self.cache = cache;
+        if let Some(rifle) = &rifle {
+            self.apply_requests(requested, rifle, context, &mut actions);
+        }
+        if self.inputs != shown {
+            // The results were drawn from the inputs as they were.
+            context.request_repaint();
+        }
         self.picker_sheet(context, data, rifle.as_ref());
         self.save_table(context, data, &mut actions);
         actions
@@ -934,12 +1153,29 @@ impl CalculatorPage {
 
     /// Works the shot out, cached, and hands the results to `show`; the
     /// error if the bullet can't be solved.
-    fn with_results<R>(
+    /// Notes whether there is a hold on the page, for the app's menu, and
+    /// does what it asked for: keeping the shot in the log.
+    fn note_hold(
         &mut self,
-        context: &egui::Context,
-        shot: &Shot,
-        show: impl FnOnce(&ResultsView, &Solution, Option<&OptimalZero>) -> R,
-    ) -> Result<R, String> {
+        results: Option<&(ResultsView<'_>, &Solution, Option<&OptimalZero>)>,
+        requested: &mut ViewRequests,
+    ) {
+        let row = results
+            .and_then(|(view, solution, _)| Some((view, solution.at(view.inputs.target_range_m)?)));
+        self.has_hold = row.is_some();
+        self.loggable = row.as_ref().is_some_and(|(view, _)| !view.example);
+        if std::mem::take(&mut self.log_asked)
+            && self.loggable
+            && let Some((view, row)) = &row
+        {
+            let shot = crate::shot_log::from_solution(view.inputs, view.rifle, view.aim, row);
+            requested.log_shot = Some(Box::new(shot));
+        }
+    }
+
+    /// Works the shot out into the cache, with the hit chances that go
+    /// with it.
+    fn solve(&mut self, context: &egui::Context, shot: &Shot) -> Solved {
         let table = self.table_for(shot.rifle);
         let scenario = self.scenario(shot.rifle, shot.bullet, shot.load);
         self.refresh(
@@ -952,33 +1188,19 @@ impl CalculatorPage {
                 .max(self.inputs.target_range_m + 10.0),
         );
         let hits = self.hits_for(shot.aim, shot.load);
-        let row_chances = if table.columns.hit_chance {
+        let row_chances = if table.columns.hit_chance && !mobile::is_narrow(context) {
             self.row_chances_for(shot.aim, shot.load, table.ranges().collect())
         } else {
             Vec::new()
         };
-        let computed = &self.cache.as_ref().expect("refresh fills the cache").1;
-        let solution = computed.solution.as_ref().map_err(ToString::to_string)?;
-        let view = ResultsView {
+        Solved {
+            table,
             hits,
             row_chances,
-            inputs: &self.inputs,
-            rifle: shot.rifle,
-            table,
-            optics: shot.optics,
-            aim: shot.aim,
             min_velocity: shot.aim.min_velocity_mps.unwrap_or_else(|| {
                 ballistics_shot::min_velocity(shot.bullet, self.inputs.min_velocity)
             }),
-            assessment: shot
-                .country
-                .map(|country| ballistics_shot::assess(shot.bullet, solution, country)),
-            zeros: computed.zeros,
-        };
-        let (ethical, point_blank) = view.limits_of(solution);
-        let shown = show(&view, solution, computed.optimal.as_ref());
-        self.limits = (ethical, point_blank.map(|blank| blank.far_limit));
-        Ok(shown)
+        }
     }
 
     fn scenario(&self, rifle: &Rifle, bullet: &Bullet, load: Option<&RifleLoad>) -> Scenario {
@@ -999,8 +1221,6 @@ impl CalculatorPage {
         actions: &mut Vec<Action>,
     ) {
         let u = units::prefs(ui.ctx());
-        ui.heading(tr("Calculate"));
-        ui.add_space(4.0);
         grid(ui, "equipment", |ui| {
             ui.label(tr("Gun"));
             let combo = egui::ComboBox::from_id_salt("rifle")
@@ -1076,13 +1296,14 @@ impl CalculatorPage {
                 load,
                 &self.inputs.conditions(),
             ));
-            if ui
-                .link(tr("Load setup…"))
-                .on_hover_text(tr(
-                    "Measured velocities, point of impact, zero weather and truing for this \
+            if !data.example
+                && ui
+                    .link(tr("Load setup…"))
+                    .on_hover_text(tr(
+                        "Measured velocities, point of impact, zero weather and truing for this \
                      bullet in this rifle",
-                ))
-                .clicked()
+                    ))
+                    .clicked()
             {
                 actions.push(Action::EditLoad(rifle.id.clone(), bullet.id.clone()));
             }
@@ -1762,11 +1983,95 @@ fn overridable(
     ui.end_row();
 }
 
+/// How high the trajectory's graph is on a page, in points.
+const PLOT_HEIGHT: f32 = 280.0;
+
+/// The results are this wide (in points) before what explains the answer
+/// stands open beside it, and how wide that is.
+const INSPECTOR_FROM: f32 = 1180.0;
+const INSPECTOR: f32 = 300.0;
+
+/// What was worked out beside the solution itself.
+struct Solved {
+    table: TableSettings,
+    hits: Option<Hits>,
+    row_chances: Vec<Option<f64>>,
+    min_velocity: f64,
+}
+
+/// The results of a solved shot, read from the cache: the view, the
+/// solution and the best zero; or why there is no solution.
+fn results_view<'a>(
+    inputs: &'a Inputs,
+    shot: &Shot<'a>,
+    solved: Solved,
+    computed: &'a Computed,
+    example: bool,
+) -> Result<(ResultsView<'a>, &'a Solution, Option<&'a OptimalZero>), String> {
+    let solution = computed.solution.as_ref().map_err(ToString::to_string)?;
+    let view = ResultsView {
+        hits: solved.hits,
+        row_chances: solved.row_chances,
+        inputs,
+        rifle: shot.rifle,
+        table: solved.table,
+        optics: shot.optics,
+        aim: shot.aim,
+        min_velocity: solved.min_velocity,
+        assessment: shot
+            .country
+            .map(|country| ballistics_shot::assess(shot.bullet, solution, country)),
+        zeros: computed.zeros,
+        example,
+    };
+    Ok((view, solution, computed.optimal.as_ref()))
+}
+
+/// The example rifle's card: what it is, and the ways to the hunter's own
+/// data. It goes for good once there is a gun.
+fn get_started(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    let palette = theme::palette(ui.ctx());
+    egui::Frame::new()
+        .fill(palette.chrome)
+        .stroke(theme::hairline(palette.accent))
+        .corner_radius(12)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr("This is an example rifle")).strong());
+            ui.label(tr(
+                "Try things out with it. It goes away when you add a gun of your own.",
+            ));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let add =
+                    egui::Button::new(RichText::new(tr("Add your gun")).color(palette.on_accent))
+                        .fill(palette.accent);
+                if ui.add(add).clicked() {
+                    actions.push(Action::Goto(Page::Rifles));
+                }
+                if ui
+                    .button(tr("Import a backup"))
+                    .on_hover_text(tr("From this app or Strelok Pro"))
+                    .clicked()
+                {
+                    actions.push(Action::ImportBackup);
+                }
+                if ui
+                    .button(tr("Sync from another device"))
+                    .on_hover_text(tr("Your guns from a phone or computer you already use"))
+                    .clicked()
+                {
+                    actions.push(Action::OpenSync);
+                }
+            });
+        });
+}
+
 /// View settings changed in the results, applied by the page.
 #[derive(Default)]
 struct ViewRequests {
     magnification: Option<f64>,
-    trajectory_3d: Option<bool>,
     /// Make this height at the reference range the rifle's zero, metres.
     zero_height: Option<f64>,
     dial_elevation: Option<bool>,
@@ -1780,8 +2085,17 @@ struct ViewRequests {
     /// Save this shot in the shot log.
     log_shot: Option<Box<ballistics_store::Shot>>,
     lower_view: Option<LowerView>,
+    phone_tab: Option<PhoneTab>,
     /// Shoot at this range: a row of the range table was clicked.
     range: Option<f64>,
+    /// Open another page: this shot's cards, or the shot log.
+    goto: Option<Page>,
+    /// Choose whose hunting rules to check.
+    choose_country: bool,
+    /// Go to field mode.
+    field: bool,
+    /// Open the Compare page with this rifle's loads.
+    compare: bool,
 }
 
 impl ViewRequests {
@@ -1831,6 +2145,8 @@ struct ResultsView<'a> {
     hits: Option<Hits>,
     /// The hit chance at each of the range table's ranges, in order.
     row_chances: Vec<Option<f64>>,
+    /// The rifle is the app's example, not the hunter's: nothing is saved.
+    example: bool,
 }
 
 impl ResultsView<'_> {
@@ -1960,6 +2276,19 @@ impl ResultsView<'_> {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             crate::flags::show(ui, statuses.country, 11.0);
+            if ui
+                .small_button(trf!(
+                    "Rules: {}",
+                    crate::i18n::country_name(statuses.country)
+                ))
+                .on_hover_text(tr(
+                    "Whose hunting rules are checked: legal ammunition, seasons and shooting \
+                     light. Click to change.",
+                ))
+                .clicked()
+            {
+                requested.choose_country = true;
+            }
             for pill in &statuses.pills {
                 if pill.what == "season" {
                     // Without a region the drop-down asks for it instead.
@@ -1989,65 +2318,79 @@ impl ResultsView<'_> {
         }
     }
 
-    /// Returns the view settings the hunter changed.
+    /// The answer, then what is allowed, then the table or the trajectory.
+    /// Notes in `requested` what the hunter changed.
     fn show(
         &self,
         ui: &mut egui::Ui,
         solution: &Solution,
         optimal: Option<&OptimalZero>,
-    ) -> ViewRequests {
-        let inputs = self.inputs;
+        requested: &mut ViewRequests,
+    ) {
         let (ethical, point_blank) = self.limits_of(solution);
-
-        const RAIL: f32 = 330.0;
-        let mut requested = ViewRequests::default();
-        // The hold and the range table on the left; the limits and the view
-        // through the scope in a rail on the right.
+        // A very wide window has room for what explains the answer beside
+        // it, open; otherwise it is folded into the answer's card.
+        let beside = ui.available_width() >= INSPECTOR_FROM;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                // Less the gap and the spacing either side of it.
-                let gap = 20.0 + 2.0 * ui.spacing().item_spacing.x;
-                ui.set_width((ui.available_width() - RAIL - gap).max(420.0));
-                ui.heading(self.title(ui));
-                match solution.at(inputs.target_range_m) {
-                    Some(row) => {
-                        self.shot_card(ui, &row, ethical);
-                        self.log_button(ui, &row, &mut requested);
-                    }
-                    None => {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            tr("The bullet does not reach this range."),
-                        );
-                    }
+                if beside {
+                    let gap = 16.0 + 2.0 * ui.spacing().item_spacing.x;
+                    ui.set_width(ui.available_width() - INSPECTOR - gap);
                 }
-                ui.add_space(4.0);
-                if let Some(statuses) = self.statuses() {
-                    self.go_no_go(ui, &statuses, &mut requested);
-                    ui.add_space(4.0);
+                if let Some(height) =
+                    self.answer(ui, solution, optimal, ethical, point_blank, !beside)
+                {
+                    requested.zero_height = Some(height);
                 }
+                ui.add_space(6.0);
+                self.answer_actions(ui, solution, requested);
+                ui.add_space(2.0);
+                self.rules(ui, requested);
                 self.warnings(ui, solution);
                 ui.add_space(8.0);
-                self.lower_view(ui, solution, ethical, point_blank, &mut requested);
+                self.lower_view(ui, solution, ethical, point_blank, requested);
             });
-            ui.add_space(20.0);
-            ui.vertical(|ui| {
-                ui.set_width(RAIL);
-                rail_panel(ui, |ui| {
-                    requested.zero_height =
-                        self.limits(ui, solution, optimal, ethical, point_blank);
+            if beside {
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    ui.set_width(INSPECTOR);
+                    rail_panel(ui, |ui| {
+                        ui.label(RichText::new(tr("How it lands")).strong());
+                        if let Some(row) = solution.at(self.inputs.target_range_m) {
+                            self.landing(ui, &row);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(tr("Zero and stability")).strong());
+                        if let Some(height) = self.zero_details(ui, solution, optimal) {
+                            requested.zero_height = Some(height);
+                        }
+                    });
                 });
-                ui.add_space(12.0);
-                rail_panel(ui, |ui| {
-                    let size = ui.available_width();
-                    self.sight_picture(ui, solution, size, &mut requested);
-                });
-            });
+            }
         });
-        requested
     }
 
-    /// The range table, or the trajectory as a graph or in 3D, under tabs.
+    /// What the law says of this shot, with whose law it is; or, for game
+    /// with no country chosen, the way to choose one.
+    fn rules(&self, ui: &mut egui::Ui, requested: &mut ViewRequests) {
+        if let Some(statuses) = self.statuses() {
+            self.go_no_go(ui, &statuses, requested);
+            ui.add_space(4.0);
+        } else if self.aim.is_game()
+            && self.assessment.is_none()
+            && ui
+                .small_button(tr("Hunting rules: none…"))
+                .on_hover_text(tr(
+                    "Choose a country to check the legal ammunition, the seasons and the \
+                     shooting light",
+                ))
+                .clicked()
+        {
+            requested.choose_country = true;
+        }
+    }
+
+    /// The range table or the trajectory as a graph, under tabs.
     fn lower_view(
         &self,
         ui: &mut egui::Ui,
@@ -2061,8 +2404,7 @@ impl ResultsView<'_> {
         ui.horizontal(|ui| {
             for (choice, label) in [
                 (LowerView::Table, tr("Range table")),
-                (LowerView::Graph, tr("Trajectory 2D")),
-                (LowerView::Scene, tr("3D")),
+                (LowerView::Graph, tr("Trajectory")),
             ] {
                 let text = RichText::new(label).size(16.0);
                 if ui.selectable_label(view == choice, text).clicked() && view != choice {
@@ -2083,19 +2425,9 @@ impl ResultsView<'_> {
                 });
             ui.add_space(6.0);
             ui.small(Self::table_notes(ethical, point_blank));
-        } else if view == LowerView::Scene {
-            let scene = trajectory3d::Scene {
-                samples: &solution.samples,
-                target_range: inputs.target_range_m,
-                inclination_degrees: inputs.inclination_degrees,
-                figure: self.aim.figure.as_ref(),
-                wind_speed: inputs.wind_speed,
-                wind_from_degrees: inputs.wind_clock * 30.0,
-            };
-            trajectory3d::show(ui, &scene, 420.0);
         } else {
             let vital_radius = self.aim.vital_diameter_cm.map(|cm| cm / 200.0);
-            self.plot(ui, solution, vital_radius, ethical);
+            self.plot(ui, solution, vital_radius, ethical, PLOT_HEIGHT);
         }
     }
 
@@ -2111,6 +2443,10 @@ impl ResultsView<'_> {
                 u.format(Quantity::Distance, table.end_m),
                 u.format(Quantity::Distance, table.step_m)
             ));
+            if self.example {
+                // Kept for a rifle, and the example isn't one.
+                return;
+            }
             let button = ui
                 .button(tr("Columns…"))
                 .on_hover_text(tr("The table's ranges and columns, kept for this rifle"));
@@ -2138,9 +2474,6 @@ impl ResultsView<'_> {
         point_blank: Option<PointBlank>,
     ) -> Option<f64> {
         let u = units::prefs(ui.ctx());
-        let zeros = self.zeros;
-        let reference = zeros.reference;
-        let mut use_zero = None;
         // On a computer, a row each: what it is on the left, the value on
         // the right.
         let rows = !mobile::is_narrow(ui.ctx());
@@ -2225,14 +2558,47 @@ impl ResultsView<'_> {
                     tr("with your zero").to_owned(),
                 );
             }
+            if let Some(row) = solution.at(self.inputs.target_range_m) {
+                fact(
+                    ui,
+                    tr("At the target"),
+                    format!(
+                        "{} · {} · {:.2} s",
+                        u.format(Quantity::Speed, row.velocity),
+                        u.format(Quantity::Energy, row.energy_j),
+                        row.time
+                    ),
+                    tr("speed, energy and time of flight").to_owned(),
+                );
+            }
         };
         facts(ui);
+        let mut use_zero = None;
+        egui::CollapsingHeader::new(tr("Details"))
+            .id_salt("limit-details")
+            .show(ui, |ui| use_zero = self.zero_details(ui, solution, optimal));
+        use_zero
+    }
+
+    /// The zero as it stands, the best point-blank zero with a way to make
+    /// it the rifle's, today's muzzle velocity and the bullet's stability.
+    /// Returns the zero asked for: a height at the reference range, metres.
+    fn zero_details(
+        &self,
+        ui: &mut egui::Ui,
+        solution: &Solution,
+        optimal: Option<&OptimalZero>,
+    ) -> Option<f64> {
+        let u = units::prefs(ui.ctx());
+        let zeros = self.zeros;
+        let reference = zeros.reference;
+        let mut use_zero = None;
         let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
             ui.weak(label);
             add(ui);
             ui.add_space(2.0);
         };
-        let details = |ui: &mut egui::Ui| {
+        {
             if let Some(figure) = zeros.figure {
                 row(ui, tr("Your zero"), &mut |ui| {
                     ui.label(zero_figure_text(&u, &figure));
@@ -2261,6 +2627,7 @@ impl ResultsView<'_> {
                                 u.format(Quantity::Distance, best.peak_range)
                             ));
                             if let Some(height) = zeros.best_height
+                                && !self.example
                                 && ui
                                     .small_button(tr("Make it my zero"))
                                     .on_hover_text(make_zero_hint(&u, &zeros, height))
@@ -2287,10 +2654,7 @@ impl ResultsView<'_> {
                         }),
                 );
             });
-        };
-        egui::CollapsingHeader::new(tr("Details"))
-            .id_salt("limit-details")
-            .show(ui, details);
+        }
         use_zero
     }
 
@@ -2446,99 +2810,6 @@ impl ResultsView<'_> {
         (angle / self.rifle.click_value).round() as i64
     }
 
-    fn shot_card(&self, ui: &mut egui::Ui, row: &RangeRow, ethical: Option<f64>) {
-        let unit = self.unit();
-        let elevation = from_radians(unit, row.elevation_correction);
-        let windage = from_radians(unit, row.windage_correction);
-        let big = |text: String| RichText::new(text).size(22.0).strong();
-        ui.horizontal(|ui| {
-            ui.label(big(format!(
-                "{} {:.2} {}",
-                if elevation >= 0.0 {
-                    tr("↑ up")
-                } else {
-                    tr("↓ down")
-                },
-                elevation.abs(),
-                unit_label(unit)
-            )));
-            ui.weak(clicks_text(self.clicks(elevation).abs()));
-            ui.add_space(24.0);
-            ui.label(big(format!(
-                "{} {:.2} {}",
-                if windage >= 0.0 {
-                    tr("→ right")
-                } else {
-                    tr("← left")
-                },
-                windage.abs(),
-                unit_label(unit)
-            )));
-            ui.weak(clicks_text(self.clicks(windage).abs()));
-        });
-        let u = units::prefs(ui.ctx());
-        ui.label(trf!(
-            "Dead-on hold hits {} {}, {} {}.  {}, {}, {:.3} s flight",
-            u.format(Quantity::ShortLength, row.drop.abs() * 100.0),
-            if row.drop >= 0.0 {
-                tr("high")
-            } else {
-                tr("low")
-            },
-            u.format(Quantity::ShortLength, row.windage.abs() * 100.0),
-            if row.windage >= 0.0 {
-                tr("right")
-            } else {
-                tr("left")
-            },
-            u.format(Quantity::Speed, row.velocity),
-            u.format(Quantity::Energy, row.energy_j),
-            row.time
-        ));
-        if let Some(figure) = self
-            .aim
-            .figure
-            .as_ref()
-            .filter(|figure| !figure.zones.is_empty())
-        {
-            // The figure's x runs towards the head, to the right in the view.
-            let hit = figure.hit([row.windage, row.drop]);
-            let ring = hit
-                .score
-                .map_or(String::new(), |score| trf!(", ring {}", score));
-            match hit.zone {
-                Some(zone) => ui.label(trf!(
-                    "A dead-on hold lands in the {zone}{ring}.",
-                    zone = crate::i18n::tr_data(&zone),
-                    ring = ring
-                )),
-                None => ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    trf!("A dead-on hold misses the hit area{}.", ring),
-                ),
-            };
-        }
-        self.bracket_line(ui);
-        if self.inputs.target_speed > 0.0 {
-            let lead = analysis::moving_target_lead(row, self.inputs.target_speed);
-            ui.label(trf!(
-                "Lead for a crossing animal: {} ({:.2} {}) ahead of the vital zone",
-                u.format(Quantity::ShortLength, lead.distance * 100.0),
-                from_radians(unit, lead.angle),
-                unit_label(unit)
-            ));
-        }
-        if ethical.is_some_and(|limit| row.range > limit) {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                tr(
-                    "⚠ Beyond your ethical range: the bullet is too slow or has too little energy \
-                     here.",
-                ),
-            );
-        }
-    }
-
     fn warnings(&self, ui: &mut egui::Ui, solution: &Solution) {
         let cant = self.inputs.cant_degrees;
         if cant != 0.0
@@ -2604,6 +2875,7 @@ impl ResultsView<'_> {
         solution: &Solution,
         vital_radius: Option<f64>,
         ethical: Option<f64>,
+        height: f32,
     ) {
         let u = units::prefs(ui.ctx());
         let palette = theme::palette(ui.ctx());
@@ -2650,13 +2922,17 @@ impl ResultsView<'_> {
             {
                 command = Some(PlotCommand::Target);
             }
-            ui.weak(tr(
-                "Drag to pan · ⌘/Ctrl + scroll or pinch to zoom · double-click to fit",
-            ));
+            // Not on a phone: the buttons say enough, and the line would
+            // wrap into the graph.
+            if !mobile::is_narrow(ui.ctx()) {
+                ui.weak(tr(
+                    "Drag to pan · ⌘/Ctrl + scroll or pinch to zoom · double-click to fit",
+                ));
+            }
         });
 
         Plot::new("hunting-trajectory")
-            .height(280.0)
+            .height(height)
             .legend(Legend::default())
             .x_axis_label(trf!("Range ({})", u.label(Quantity::Distance)))
             .y_axis_label(trf!(
@@ -2900,7 +3176,12 @@ impl ResultsView<'_> {
                     ui.end_row();
                 }
             });
-        ui.add_space(4.0);
+        left_out
+    }
+
+    /// How to read the phone's table, under it: outside what scrolls
+    /// sideways, so it stays in view.
+    fn table_note(ui: &mut egui::Ui, ethical: Option<f64>) {
         ui.small(if ethical.is_some() {
             tr(
                 "Elevation and wind are corrections: up and right positive. Red rows are past \
@@ -2912,7 +3193,6 @@ impl ResultsView<'_> {
                  paper at real distances.",
             )
         });
-        left_out
     }
 }
 
@@ -3590,6 +3870,28 @@ mod tests {
     use super::*;
     use ballistics_core::DragModel;
     use ballistics_store::{VelocityPoint, ZeroWeather};
+
+    #[test]
+    fn inputs_saved_with_the_3d_view_open_still_load() {
+        // The 3D scene is gone; what was saved while it showed opens the
+        // graph, and nothing else of the inputs is lost.
+        let mut saved = serde_json::to_value(Inputs::default()).unwrap();
+        saved["lower_view"] = "scene".into();
+        saved["trajectory_3d"] = true.into();
+        saved["target_range_m"] = 275.0.into();
+        let inputs: Inputs = serde_json::from_value(saved).unwrap();
+        assert!(inputs.lower_view == LowerView::Graph);
+        assert_eq!(inputs.target_range_m, 275.0);
+
+        // Compare loads was a tab here before it had a page of its own:
+        // what was saved with it open opens the range table.
+        let mut saved = serde_json::to_value(Inputs::default()).unwrap();
+        saved["lower_view"] = "compare".into();
+        saved["target_range_m"] = 180.0.into();
+        let inputs: Inputs = serde_json::from_value(saved).unwrap();
+        assert!(inputs.lower_view == LowerView::Table);
+        assert_eq!(inputs.target_range_m, 180.0);
+    }
 
     #[test]
     fn rifles_and_shotguns_keep_their_own_ranges() {

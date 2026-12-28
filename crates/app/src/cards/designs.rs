@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::fonts::Font;
 use super::turret::{Colours, Marker, Numbers, Rgb, TurretOptions};
 use crate::i18n::tr;
-use crate::widgets::confirm_button;
+use crate::widgets::delete_button;
 
 /// The presentation choices that can be reused independently of label data.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,7 +95,40 @@ pub struct LabelDesigns {
     designs: Vec<LabelDesign>,
 }
 
+/// A design taken out of a rifle's designs, with its place among them:
+/// what Undo puts back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedDesign {
+    index: usize,
+    design: LabelDesign,
+}
+
 impl LabelDesigns {
+    /// The one design that `before` had and this hasn't, when that is the
+    /// only difference in how many there are.
+    pub fn removed_since(&self, before: &LabelDesigns) -> Option<RemovedDesign> {
+        if self.designs.len() + 1 != before.designs.len() {
+            return None;
+        }
+        let index = self
+            .designs
+            .iter()
+            .zip(&before.designs)
+            .position(|(now, then)| now.name != then.name)
+            .unwrap_or(self.designs.len());
+        Some(RemovedDesign {
+            index,
+            design: before.designs[index].clone(),
+        })
+    }
+
+    /// Puts a removed design back where it was, or last if the designs
+    /// have got fewer since.
+    pub fn put_back(&mut self, removed: RemovedDesign) {
+        let at = removed.index.min(self.designs.len());
+        self.designs.insert(at, removed.design);
+    }
+
     fn name_available(&self, name: &str, except: Option<usize>) -> bool {
         let name = name.trim();
         !name.is_empty()
@@ -230,7 +263,7 @@ impl DesignEditor {
                         library.rename(index, &self.name);
                         self.name = self.name.trim().into();
                     }
-                    if confirm_button(ui, &format!("delete-design-{index}"), tr("Delete")) {
+                    if delete_button(ui, tr("Delete")) {
                         library.designs.remove(index);
                         self.selected = None;
                     }
@@ -324,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_saves_updates_copies_and_confirms_deletion_on_a_phone() {
+    fn editor_saves_updates_copies_and_deletes_on_a_phone() {
         crate::i18n::set(crate::i18n::Language::English);
         let context = egui::Context::default();
         let mut editor = DesignEditor::default();
@@ -395,36 +428,40 @@ mod tests {
         editor.name = "Renamed".into();
         click(&context, &mut editor, &mut library, &mut options, "Rename");
         assert_eq!(library.designs[1].name, "Renamed");
+        // Delete takes it away at once: the Cards page offers Undo for it.
         click(&context, &mut editor, &mut library, &mut options, "Delete");
-        assert_eq!(library.designs.len(), 2, "deletion needs confirmation");
-        click(
-            &context,
-            &mut editor,
-            &mut library,
-            &mut options,
-            "Really delete?",
-        );
-        assert_eq!(library.designs.len(), 2, "a double click can't confirm");
-        // A second later (frames are 1/60 s apart here).
-        for _ in 0..60 {
-            draw(
-                &context,
-                &mut editor,
-                &mut library,
-                &mut options,
-                Vec::new(),
-            );
-        }
-        click(
-            &context,
-            &mut editor,
-            &mut library,
-            &mut options,
-            "Really delete?",
-        );
         assert_eq!(library.designs.len(), 1);
         assert_eq!(library.designs[0].name, "Original");
         assert_eq!(editor.selected, None);
+    }
+
+    #[test]
+    fn a_removed_design_goes_back_where_it_was() {
+        let named = |name: &str| LabelDesign {
+            name: name.to_owned(),
+            appearance: LabelAppearance::capture(&TurretOptions::default()),
+        };
+        let before = LabelDesigns {
+            designs: vec![named("Plain"), named("Bold"), named("Night")],
+        };
+        assert_eq!(before.removed_since(&before), None, "nothing removed");
+        for index in 0..3 {
+            let mut after = before.clone();
+            after.designs.remove(index);
+            let removed = after.removed_since(&before).expect("one design is gone");
+            assert_eq!(removed.design.name, before.designs[index].name);
+            // A design saved after the delete stays when the other is put back.
+            after.designs.push(named("New"));
+            after.put_back(removed);
+            let names: Vec<&str> = after.designs.iter().map(|d| d.name.as_str()).collect();
+            assert_eq!(names[index], before.designs[index].name);
+            assert_eq!(names.len(), 4);
+            assert!(names.contains(&"New"));
+        }
+        // More than one fewer is not a single delete.
+        let mut two_fewer = before.clone();
+        two_fewer.designs.truncate(1);
+        assert_eq!(two_fewer.removed_since(&before), None);
     }
 
     #[test]

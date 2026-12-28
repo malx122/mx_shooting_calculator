@@ -14,7 +14,7 @@ use crate::number_field::NumberField;
 use crate::records::Change;
 use crate::theme;
 use crate::units::{self, Quantity, UnitPrefs, optional_quantity};
-use crate::widgets::{confirm_button, grid, text};
+use crate::widgets::{delete_button, delete_button_with, grid, text};
 
 /// "Clean after" when the hunter hasn't set it for the rifle.
 pub const CLEAN_AFTER_ROUNDS: u32 = 200;
@@ -31,8 +31,6 @@ pub struct HistoryState {
     log: Option<LogDraft>,
     /// A barrel being added or edited.
     barrel: Option<Barrel>,
-    /// The barrel whose deletion is being confirmed.
-    deleting: Option<String>,
     /// Precision worked out from the groups, kept until they change.
     precision: Option<(PrecisionKey, Vec<Found>)>,
 }
@@ -315,7 +313,13 @@ pub fn section(
                 note: String::new(),
             });
         }
-        if confirm_button(ui, "rifle-cleaned", tr("Cleaned")) {
+        let cleaned = ui
+            .button(tr("Cleaned"))
+            .on_hover_text(tr(
+                "Mark the rifle cleaned now. Undo is offered for a few seconds after.",
+            ))
+            .clicked();
+        if crate::widgets::once(ui, cleaned) {
             let mut clean = Clean::new(&rifle.id, fitted.map(|b| b.id.as_str()), now_ms());
             clean.note = fitted.map(|b| b.name.clone()).unwrap_or_default();
             actions.push(Action::Record(Box::new(Change::MarkCleaned(clean))));
@@ -524,63 +528,33 @@ fn barrels(
                     if ui.button(tr("Edit")).clicked() {
                         state.barrel = Some((*barrel).clone());
                     }
-                    if barrel.retired_at.is_none()
-                        && confirm_button(ui, &format!("retire-{}", barrel.id), tr("Retire"))
-                    {
+                    let retire = barrel.retired_at.is_none()
+                        && ui
+                            .button(tr("Retire"))
+                            .on_hover_text(tr(
+                                "Take the barrel off for good, keeping its history. Undo is \
+                                 offered for a few seconds after.",
+                            ))
+                            .clicked();
+                    if crate::widgets::once(ui, retire) {
                         actions.push(Action::Record(Box::new(Change::RetireBarrel(
                             barrel.id.clone(),
                         ))));
                     }
-                    if state.deleting.as_deref() != Some(barrel.id.as_str())
-                        && ui.button(tr("Delete")).clicked()
-                    {
-                        state.deleting = Some(barrel.id.clone());
+                    if delete_button_with(
+                        ui,
+                        tr("Delete"),
+                        tr(
+                            "Its cleans and zero resets go with it; its rounds stay in the round \
+                             log. To keep its history, retire it instead. Undo is offered for a \
+                             few seconds after.",
+                        ),
+                    ) {
+                        actions.push(Action::Record(Box::new(Change::DeleteBarrel(
+                            barrel.id.clone(),
+                        ))));
                     }
                 });
-                if state.deleting.as_deref() == Some(barrel.id.as_str()) {
-                    let cleans = data
-                        .groups
-                        .cleans
-                        .iter()
-                        .filter(|clean| clean.barrel_id.as_deref() == Some(barrel.id.as_str()))
-                        .count();
-                    let resets = data
-                        .groups
-                        .zero_resets
-                        .iter()
-                        .filter(|reset| reset.barrel_id.as_deref() == Some(barrel.id.as_str()))
-                        .count();
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(trf!(
-                                "Delete {} for good? Its cleans ({}) and zero resets ({}) go \
-                                 with it, and there is no undo. Its rounds stay in the round \
-                                 log and still count for the action. To keep its history, \
-                                 retire it instead.",
-                                barrel.name,
-                                cleans,
-                                resets
-                            ))
-                            .color(palette.warning),
-                        )
-                        .wrap(),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        let delete = egui::Button::new(
-                            RichText::new(tr("Delete the barrel"))
-                                .color(ui.visuals().error_fg_color),
-                        );
-                        if ui.add(delete).clicked() {
-                            actions.push(Action::Record(Box::new(Change::DeleteBarrel(
-                                barrel.id.clone(),
-                            ))));
-                            state.deleting = None;
-                        }
-                        if ui.button(tr("Cancel")).clicked() {
-                            state.deleting = None;
-                        }
-                    });
-                }
                 if is_fitted && differs_from_rifle(barrel, rifle) {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
@@ -775,7 +749,7 @@ fn recent(ui: &mut egui::Ui, rifle: &Rifle, data: &Data, actions: &mut Vec<Actio
                     ui.add(egui::Label::new(line).truncate());
                 },
             );
-            if confirm_button(ui, &format!("rounds-{}", entry.id), "✖") {
+            if delete_button(ui, "✖") {
                 actions.push(Action::Record(Box::new(Change::DeleteRounds(
                     entry.id.clone(),
                 ))));

@@ -491,6 +491,21 @@ impl Store {
         self.import_json(DEMO_DATA)
     }
 
+    /// A rifle and a bullet from the demo data, for showing how the app
+    /// works before the hunter has added a gun. Nothing is saved.
+    pub fn example() -> Option<(Rifle, Bullet)> {
+        let data = read_export(DEMO_DATA).ok()?;
+        let rifle = data
+            .rifles
+            .into_iter()
+            .find(|rifle| rifle.caliber == "308-win")?;
+        let bullet = data
+            .bullets
+            .into_iter()
+            .find(|bullet| bullet.caliber == rifle.caliber)?;
+        Some((rifle, bullet))
+    }
+
     /// Merges an export into this database. Either the whole file is
     /// imported or, if any record is invalid, nothing is.
     pub fn import_json(&mut self, json: &str) -> Result<ImportReport, StoreError> {

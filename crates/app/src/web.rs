@@ -483,8 +483,19 @@ pub fn start(make_app: fn(Result<Store, String>) -> eframe::AppCreator<'static>)
             .get_element_by_id("mxsc")
             .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("the page has <canvas id=\"mxsc\">");
+        let options = eframe::WebOptions {
+            // Browsers take touch moves on the document as passive: they
+            // can't be cancelled there, and trying fills the console with
+            // an error for every move of a finger. Nothing needs it: the
+            // touch's start is cancelled on the canvas, which already keeps
+            // the browser from scrolling the page.
+            should_prevent_default: Box::new(|event| {
+                !matches!(event, eframe::egui::Event::PointerMoved(_))
+            }),
+            ..Default::default()
+        };
         let started = eframe::WebRunner::new()
-            .start(canvas, eframe::WebOptions::default(), make_app)
+            .start(canvas, options, make_app)
             .await;
         // Replace the loading text with the outcome.
         if let Some(loading) = document.get_element_by_id("loading") {
@@ -785,6 +796,14 @@ pub fn utc_offset_minutes(unix_ms: i64) -> f64 {
     -js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(unix_ms as f64)).get_timezone_offset()
 }
 
+/// The time zone the browser's clock is set to ("Europe/Stockholm").
+pub fn time_zone() -> Option<String> {
+    let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
+    js_sys::Reflect::get(&format.resolved_options(), &"timeZone".into())
+        .ok()?
+        .as_string()
+}
+
 /// Calls `object.name()` in JavaScript, if it exists.
 fn call(
     object: &wasm_bindgen::JsValue,
@@ -835,7 +854,12 @@ pub fn show_theme(choice: crate::theme::ThemeChoice, palette: &crate::theme::Pal
         let _ = meta.set_attribute("content", &format!("#{r:02X}{g:02X}{b:02X}"));
     }
     if let Some(root) = document.document_element() {
-        let _ = root.set_attribute("class", if palette.dark { "" } else { "sun" });
+        let class = match choice {
+            crate::theme::ThemeChoice::Night => "night",
+            _ if palette.dark => "",
+            _ => "sun",
+        };
+        let _ = root.set_attribute("class", class);
     }
 }
 

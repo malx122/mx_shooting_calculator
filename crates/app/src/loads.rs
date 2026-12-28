@@ -13,7 +13,7 @@ use crate::app::Action;
 use crate::i18n::{tr, trf};
 use crate::number_field::NumberField;
 use crate::units::{self, Quantity, quantity};
-use crate::widgets::{confirm_button, grid, number};
+use crate::widgets::{delete_button, grid, number};
 
 /// The load being edited, and the forms that go with it.
 #[derive(Default)]
@@ -497,7 +497,7 @@ impl LoadEditor {
             if ui
                 .add_enabled(
                     changed && problem.is_none(),
-                    egui::Button::new(RichText::new(tr("Save")).strong()),
+                    crate::widgets::primary(ui, tr("Save")),
                 )
                 .clicked()
             {
@@ -509,7 +509,7 @@ impl LoadEditor {
                     .unwrap_or_else(|| RifleLoad::new(&rifle.id, &bullet.id));
             }
             if let Some(saved) = saved
-                && confirm_button(ui, "remove-load", tr("Reset to the bullet's data"))
+                && delete_button(ui, tr("Reset to the bullet's data"))
             {
                 actions.push(Action::DeleteLoad(saved.id.clone()));
             }

@@ -167,6 +167,336 @@ pub fn caliber_picker(
     chosen
 }
 
+/// Several things in one cell of a form's grid: side by side on a
+/// computer, one under the other on a phone. A row that wraps inside a
+/// grid's cell there would slide under the next row.
+pub fn cell_row<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if crate::mobile::is_narrow(ui.ctx()) {
+        ui.vertical(contents).inner
+    } else {
+        ui.horizontal_wrapped(contents).inner
+    }
+}
+
+/// A row in a list of the hunter's things on a computer: its name, a line
+/// about it, and whether it is the one open. Filled when chosen or under
+/// the pointer, with the accent beside the chosen one.
+pub fn list_item(ui: &mut egui::Ui, title: &str, detail: &str, selected: bool) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
+    let width = ui.available_width();
+    let height = if detail.is_empty() { 30.0 } else { 46.0 };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title)
+    });
+    let painter = ui.painter();
+    if selected || response.hovered() {
+        let fill = if selected {
+            palette.raised
+        } else {
+            palette.chrome
+        };
+        painter.rect(
+            rect,
+            egui::CornerRadius::same(8),
+            fill,
+            if selected {
+                palette.edge
+            } else {
+                egui::Stroke::NONE
+            },
+            egui::StrokeKind::Inside,
+        );
+    }
+    if selected {
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                rect.left_top() + egui::vec2(0.0, 7.0),
+                egui::vec2(3.0, height - 14.0),
+            ),
+            egui::CornerRadius::same(2),
+            palette.accent,
+        );
+    }
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::FontId::proportional(body.size * 0.86);
+    let line = |text: &str, font: egui::FontId, colour: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width - 22.0);
+        ui.painter().layout_job(job)
+    };
+    let x = rect.left() + 12.0;
+    if detail.is_empty() {
+        let galley = line(title, body, palette.text);
+        painter.galley(
+            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            palette.text,
+        );
+    } else {
+        let galley = line(title, body, palette.text);
+        painter.galley(egui::pos2(x, rect.top() + 6.0), galley, palette.text);
+        let galley = line(detail, small, palette.text_muted);
+        painter.galley(
+            egui::pos2(x, rect.bottom() - 6.0 - galley.size().y),
+            galley,
+            palette.text_muted,
+        );
+    }
+    response
+}
+
+/// The button a page leads with: Save, or the new thing. Filled with the
+/// accent, so there is one of it in view.
+pub fn primary(ui: &egui::Ui, label: &str) -> egui::Button<'static> {
+    let palette = crate::theme::palette(ui.ctx());
+    egui::Button::new(RichText::new(label.to_owned()).color(palette.on_accent)).fill(palette.accent)
+}
+
+/// What a page shows where nothing is open: what to do next, in the
+/// middle, said once.
+pub fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
+    ui.add_space((ui.available_height() * 0.18).clamp(24.0, 140.0));
+    ui.vertical_centered(|ui| {
+        ui.heading(title);
+        if !hint.is_empty() {
+            ui.weak(hint);
+        }
+    });
+}
+
+/// The card an answer stands in: where to hold, or what a shot shell does
+/// at the range. The biggest thing on its page.
+pub fn answer_card<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let palette = crate::theme::palette(ui.ctx());
+    let margin = if crate::mobile::is_narrow(ui.ctx()) {
+        egui::Margin::symmetric(14, 12)
+    } else {
+        egui::Margin::symmetric(20, 16)
+    };
+    egui::Frame::new()
+        .fill(palette.raised)
+        .stroke(palette.edge)
+        .corner_radius(14)
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui)
+        })
+        .inner
+}
+
+/// The size of an answer's digits, in points: smaller on a phone.
+pub fn answer_digits(ui: &egui::Ui) -> f32 {
+    if crate::mobile::is_narrow(ui.ctx()) {
+        38.0
+    } else {
+        46.0
+    }
+}
+
+/// A number in big digits: an arrow or mark before it in the accent
+/// colour, its unit after it, and a line under it saying what it is.
+pub fn big_number(ui: &mut egui::Ui, size: f32, mark: &str, value: &str, unit: &str, below: &str) {
+    let palette = crate::theme::palette(ui.ctx());
+    let format = |points: f32, colour: egui::Color32| egui::TextFormat {
+        font_id: egui::FontId::proportional(points),
+        color: colour,
+        valign: egui::Align::BOTTOM,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut gap = 0.0;
+    if !mark.is_empty() {
+        job.append(mark, 0.0, format(size * 0.62, palette.accent));
+        gap = size * 0.14;
+    }
+    job.append(value, gap, format(size, palette.text));
+    if !unit.is_empty() {
+        job.append(unit, size * 0.14, format(size * 0.42, palette.text_muted));
+    }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+        ui.label(RichText::new(below).color(palette.text_muted));
+    });
+}
+
+/// A number with what it is, in the row under an answer.
+pub struct Stat {
+    pub label: String,
+    pub value: String,
+    /// What it was worked out from, shown when the pointer rests on it.
+    pub note: String,
+    /// Something is wrong with it: shown in the alarm colour.
+    pub alarm: bool,
+}
+
+impl Stat {
+    pub fn new(label: &str, value: String) -> Stat {
+        Stat {
+            label: label.to_owned(),
+            value,
+            note: String::new(),
+            alarm: false,
+        }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Stat {
+        self.note = note.into();
+        self
+    }
+
+    pub fn alarm(mut self, alarm: bool) -> Stat {
+        self.alarm = alarm;
+        self
+    }
+}
+
+/// The numbers under an answer, each with its label above it. A row that
+/// is full wraps between them, never inside one.
+pub fn stats(ui: &mut egui::Ui, stats: Vec<Stat>) {
+    let palette = crate::theme::palette(ui.ctx());
+    let narrow = crate::mobile::is_narrow(ui.ctx());
+    let label_font = egui::FontId::proportional(if narrow { 13.0 } else { 11.5 });
+    let value_font = egui::FontId::proportional(if narrow { 16.0 } else { 17.0 });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(if narrow { 20.0 } else { 28.0 }, 8.0);
+        for stat in stats {
+            let colour = if stat.alarm {
+                palette.alarm
+            } else {
+                palette.text
+            };
+            let label =
+                ui.painter()
+                    .layout_no_wrap(stat.label, label_font.clone(), palette.text_muted);
+            let value = ui
+                .painter()
+                .layout_no_wrap(stat.value, value_font.clone(), colour);
+            let size = egui::vec2(
+                label.size().x.max(value.size().x),
+                label.size().y + 1.0 + value.size().y,
+            );
+            let (rect, shown) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let value_at = rect.left_bottom() - egui::vec2(0.0, value.size().y);
+            ui.painter().galley(rect.min, label, palette.text_muted);
+            ui.painter().galley(value_at, value, colour);
+            if !stat.note.is_empty() {
+                shown.on_hover_text(stat.note);
+            }
+        }
+    });
+}
+
+/// One choice of a few, as a row of buttons sharing the width: the chosen
+/// one filled with the accent. Returns true when the choice changed.
+pub fn segments<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
+    let height = if crate::mobile::is_narrow(ui.ctx()) {
+        crate::mobile::TOUCH
+    } else {
+        30.0
+    };
+    let width = ui.available_width();
+    let cell = egui::vec2(width / options.len().max(1) as f32, height);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.painter().rect(
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height)),
+            egui::CornerRadius::same(8),
+            palette.raised,
+            palette.edge,
+            egui::StrokeKind::Inside,
+        );
+        for (option, label) in options {
+            let (rect, response) = ui.allocate_exact_size(cell, egui::Sense::click());
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let chosen = *value == *option;
+            let fill = if chosen {
+                Some(palette.accent)
+            } else if response.hovered() {
+                Some(palette.hover)
+            } else {
+                None
+            };
+            if let Some(fill) = fill {
+                ui.painter()
+                    .rect_filled(rect.shrink(2.0), egui::CornerRadius::same(6), fill);
+            }
+            let colour = if chosen {
+                palette.on_accent
+            } else {
+                palette.text
+            };
+            // A long word (in another language) is set smaller to fit its
+            // cell, and never spills into the next.
+            let mut font = egui::TextStyle::Button.resolve(ui.style());
+            let room = (cell.x - 10.0).max(1.0);
+            let wanted = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), colour)
+                .size()
+                .x;
+            if wanted > room {
+                font.size = (font.size * room / wanted).max(9.0);
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                font,
+                colour,
+            );
+            if response.clicked() && !chosen {
+                *value = *option;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// A button that deletes at once: Undo is offered after, so nothing asks
+/// "are you sure?". Returns true when clicked.
+pub fn delete_button(ui: &mut egui::Ui, label: &str) -> bool {
+    delete_button_with(ui, label, tr("Undo is offered for a few seconds after"))
+}
+
+/// A delete button that says, under the pointer, what goes with the thing
+/// deleted.
+pub fn delete_button_with(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
+    let colour = ui.visuals().error_fg_color;
+    let clicked = ui
+        .button(RichText::new(label).color(colour))
+        .on_hover_text(hint)
+        .clicked();
+    once(ui, clicked)
+}
+
+/// Lets a click on something that acts at once through, unless another
+/// such click came just before it: the second click of a double click
+/// would land on whatever moved under the pointer, and delete that too.
+pub fn once(ui: &egui::Ui, clicked: bool) -> bool {
+    if !clicked {
+        return false;
+    }
+    let id = egui::Id::unique("acted-at-once");
+    let now = ui.input(|input| input.time);
+    let last: Option<f64> = ui.data(|data| data.get_temp(id));
+    if last.is_some_and(|last| (0.0..CONFIRM_AFTER_S).contains(&(now - last))) {
+        return false;
+    }
+    ui.data_mut(|data| data.insert_temp(id, now));
+    true
+}
+
 /// How long a confirm button ignores clicks after it appears, so that the
 /// second click of a double click (or tap) can't confirm.
 const CONFIRM_AFTER_S: f64 = 0.6;
@@ -181,38 +511,6 @@ pub fn confirm_ready(ui: &egui::Ui, shown_at: f64) -> bool {
     } else {
         true
     }
-}
-
-/// A button that needs a second click to confirm. Returns true on confirm.
-/// Cancel takes the first button's place, and "Really …?" only takes
-/// clicks after a moment, so a double click can't confirm.
-pub fn confirm_button(ui: &mut egui::Ui, id: &str, label: &str) -> bool {
-    let id = ui.scope_id().with(id);
-    let Some(shown_at) = ui.data(|data| data.get_temp::<f64>(id)) else {
-        if ui.button(label).clicked() {
-            let now = ui.input(|input| input.time);
-            ui.data_mut(|data| data.insert_temp(id, now));
-        }
-        return false;
-    };
-    if ui.button(tr("Cancel")).clicked() {
-        ui.data_mut(|data| data.remove::<f64>(id));
-        return false;
-    }
-    let ready = confirm_ready(ui, shown_at);
-    let confirmed = ui
-        .add_enabled(
-            ready,
-            egui::Button::new(
-                RichText::new(trf!("Really {}?", label.to_lowercase()))
-                    .color(ui.visuals().error_fg_color),
-            ),
-        )
-        .clicked();
-    if confirmed {
-        ui.data_mut(|data| data.remove::<f64>(id));
-    }
-    confirmed
 }
 
 /// What the scope picker changed: a scope was chosen, or the scope removed.

@@ -340,7 +340,7 @@ impl WatchSync {
         }
     }
 
-    /// For the menu: paired or not.
+    /// For Settings: paired or not.
     pub fn short_status(&self) -> &'static str {
         match &self.settings.link {
             Some(link) if link.paired => tr("Paired"),
